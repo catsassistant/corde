@@ -611,6 +611,7 @@ function inClaude() { return !!(window.claude && window.claude.use); }
 
 /* ---------------- Dal vivo: ascolta e colora mentre suoni ---------------- */
 /* sensibilità del dal vivo: lev = dB sopra il rumore per un attacco, snr = dB della nota attesa sul rumore, rise = dB di crescita nella sua banda */
+const lin = db => { const o = new Float32Array(db.length); for (let i = 0; i < db.length; i++) o[i] = Math.pow(10, Math.max(-140, db[i]) / 20); return o; };
 const SENS = { bassa: { lev: 18, snr: 22, rise: 5 }, media: { lev: 13, snr: 16, rise: 3 }, alta: { lev: 9, snr: 11, rise: 2 } };
 try { const v = localStorage.getItem('corde-sens'); if (v && SENS[v]) $('liveSens').value = v; } catch {}
 /* taratura: profilo della chitarra di Danilo col suo telefono (corde a vuoto) */
@@ -660,6 +661,9 @@ const Live = {
       fS: new Float32Array(anS.frequencyBinCount), fL: new Float32Array(anL.frequencyBinCount), prevS: null, flux: [], ring: [], pending: [], lastOn: 0, results: [], t0: 0,
       sensName: tara ? 'alta' : $('liveSens').value, sens: { ...(SENS[tara ? 'alta' : $('liveSens').value] || SENS.media), lev: tara ? SENS.alta.lev : Tara.onsetLev($('liveSens').value) }, cal: [], calUntil: ctx.currentTime + 1.2, nfS: null, nfL: null, nfLev: -100, levHist: [] });
     try { localStorage.setItem('corde-sens', $('liveSens').value); } catch {}
+    // registro anche l'audio della prova, per la diagnosi (si scarica alla fine se serve)
+    this.log = []; this.tStart = ctx.currentTime; this.recChunks = []; this.diag = null;
+    try { this.rec = new MediaRecorder(stream); this.rec.ondataavailable = e => e.data.size && this.recChunks.push(e.data); this.rec.start(1000); } catch { this.rec = null; }
     $('livePanel').classList.remove('hide'); $('liveBtn').textContent = 'In ascolto…'; $('liveBtn').disabled = true;
     $('liveSkip').classList.toggle('hide', this.mode === 'tempo');
     $('livePanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -675,6 +679,8 @@ const Live = {
   stop(silent) {
     if (!this.on) return;
     this.on = false; clearInterval(this.timer);
+    try { if (this.rec && this.rec.state !== 'inactive') { const chunks = this.recChunks, info = { quando: new Date().toISOString(), brano: Studio.item && Studio.item.titolo, modo: this.mode, sens: this.sensName, calcoloMs: +(this.calc || 0).toFixed(2), rumore: Math.round(this.nfLev), taratura: Tara.get(), pos: this.pos, note: this.groups.length, attacchi: this.log };
+      this.rec.onstop = () => { this.diag = { blob: new Blob(chunks, { type: this.rec.mimeType || 'audio/webm' }), info }; $('diagBtn').classList.remove('hide'); }; this.rec.stop(); } } catch {}
     try { this.stream.getTracks().forEach(t => t.stop()); this.src.disconnect(); } catch {}
     $('liveBtn').textContent = 'Suona dal vivo'; $('liveBtn').disabled = false; $('livePanel').classList.add('hide');
     try { Studio.osmd && Studio.osmd.cursor.hide(); } catch {}
@@ -765,14 +771,16 @@ const Live = {
     const need = exp.length === 1 ? 1 : Math.ceil(exp.length / 2);
     return { ok: present >= need, wrong };
   },
-  tonNeed() { return { bassa: 18, media: 14, alta: 10 }[this.sensName] || 14; },
+  tonNeed() { return { bassa: 15, media: 11, alta: 8 }[this.sensName] || 11; },
   tick() {
     if (!this.on) return;
     const ctx = Audio.ctx, now = ctx.currentTime;
     this.anS.getFloatFrequencyData(this.fS);
     this.anL.getFloatFrequencyData(this.fL);
-    const big = new Float32Array(this.fL.length); for (let i = 0; i < big.length; i++) big[i] = Math.pow(10, Math.max(-140, this.fL[i]) / 20);
-    this.ring.push({ t: now, spec: big }); while (this.ring.length && now - this.ring[0].t > 0.5) this.ring.shift();
+    const t0 = performance.now(); this.nt = (this.nt || 0) + 1;
+    // lo spettro grande si tiene in dB (copia veloce) e si converte solo quando serve
+    const dB = Float32Array.from(this.fL); let bigL = null; const big = () => bigL || (bigL = lin(dB));
+    this.ring.push({ t: now, db: dB }); while (this.ring.length && now - this.ring[0].t > 0.5) this.ring.shift();
     // livello nella banda della chitarra (70–5000 Hz), in dB di potenza
     const nb = Math.min(this.fS.length, Math.round(5000 / (this.sr / this.anS.fftSize)));
     let pw = 0; for (let i = 2; i < nb; i++) pw += Math.pow(10, Math.max(-140, this.fS[i]) / 10);
@@ -782,11 +790,11 @@ const Live = {
     $('liveLvl').style.width = pct(lev) + '%';
     // 1) i primi 1,2 s: misuro il rumore di fondo (niente note)
     if (this.nfL == null) {
-      this.cal.push({ lev, L: big });
+      if (this.nt % 3 === 0) this.cal.push({ lev, L: big() });
       if (now < this.calUntil) return;
       const levs = this.cal.map(c => c.lev).sort((a, b) => a - b); this.nfLev = levs[Math.floor(levs.length / 2)];
-      this.nfL = new Float32Array(big.length);
-      for (let i = 0; i < big.length; i++) { const v = this.cal.map(c => c.L[i]).sort((a, b) => a - b); this.nfL[i] = v[Math.floor(v.length / 2)] * 1.5 + 1e-7; }
+      this.nfL = new Float32Array(dB.length);
+      for (let i = 0; i < dB.length; i++) { const v = this.cal.map(c => c.L[i]).sort((a, b) => a - b); this.nfL[i] = v[Math.floor(v.length / 2)] * 1.5 + 1e-7; }
       this.cal = null; this.ring = [];
       $('liveSoglia').style.left = pct(this.nfLev + this.sens.lev) + '%';
       if (this.mode === 'tempo') { Audio.play(this.countIn, 44100); this.t0 = now + this.spq * 4; this.show('Pronti…'); }
@@ -794,9 +802,9 @@ const Live = {
       return;
     }
     // 2) il rumore si aggiorna piano, solo quando è davvero silenzio
-    if (lev < this.nfLev + 4 && now - this.lastOn > 1) {
-      this.nfLev = this.nfLev * 0.995 + lev * 0.005;
-      for (let i = 0; i < big.length; i++) this.nfL[i] = this.nfL[i] * 0.995 + big[i] * 1.5 * 0.005;
+    if (lev < this.nfLev + 4 && now - this.lastOn > 1 && this.nt % 5 === 0) {
+      this.nfLev = this.nfLev * 0.975 + lev * 0.025; const b = big();
+      for (let i = 0; i < b.length; i++) this.nfL[i] = this.nfL[i] * 0.975 + b[i] * 1.5 * 0.025;
       $('liveSoglia').style.left = pct(this.nfLev + this.sens.lev) + '%';
     }
     const before = this.levHist[0] ? Math.min(...this.levHist.filter(h => now - h.t > 0.06).map(h => h.lev).concat([lev])) : lev;
@@ -805,22 +813,34 @@ const Live = {
     this.prevS = Float32Array.from(this.fS);
     this.flux.push(fx); if (this.flux.length > 60) this.flux.shift();
     const med = this.flux.slice().sort((a, b) => a - b)[Math.floor(this.flux.length / 2)] || 0;
-    const thr = Math.max(med * 2.5, 90 * nb / 100);
-    // 3) un attacco vale solo se: il flusso salta, il livello supera il rumore di sens.lev dB ed è appena cresciuto di almeno 4 dB
-    if (fx > thr && now - this.lastOn > 0.12 && pk > this.nfLev + this.sens.lev && lev - before >= 4) {
+    const thr = Math.max(med * 2.2, 60 * nb / 100);
+    // 3) un attacco: il flusso salta, il livello supera il rumore ed è appena cresciuto (che sia una nota lo decide judge, dai toni)
+    if (fx > thr && now - this.lastOn > 0.12 && pk > this.nfLev + this.sens.lev && lev - before >= 2.5) {
       this.lastOn = now;
-      const pre = (this.ring.find(r => r.t >= now - 0.09) || this.ring[0]).spec;
+      const pre = lin((this.ring.find(r => r.t >= now - 0.09) || this.ring[0]).db);
       this.pending.push({ t: now, pre, lev: lev - this.nfLev });
       Studio.active();
     }
     // giudica gli attacchi dopo 110 ms
-    while (this.pending.length && now - this.pending[0].t >= 0.11) { const o = this.pending.shift(); this.onset(o, big); }
+    while (this.pending.length && now - this.pending[0].t >= 0.11) { const o = this.pending.shift(); this.onset(o, big()); }
+    // 4) rete di sicurezza (al tuo passo e taratura): se l'attacco mi è sfuggito ma la nota attesa ora c'è
+    //    ed è cresciuta di almeno 6 dB rispetto a 0,2 s fa, la conto lo stesso
+    if ((this.mode === 'aspetta' || this.mode === 'tara') && this.nt % 5 === 0 && !this.pending.length && now - (this.acceptedAt || 0) > 0.25 && now - this.lastOn > 0.15 && pk > this.nfLev + this.sens.lev) {
+      const g = this.groups[this.pos], old = this.ring.find(r => r.t >= now - 0.2);
+      if (g && old && now - old.t > 0.15 && old.t >= (this.acceptedAt || 0) + 0.2) { // il confronto parte da dopo la nota precedente
+        const pre = lin(old.db), post = big(), nn = g.notes[g.notes.length > 1 ? 1 : 0];
+        const th = this.mode === 'tara' ? { snr: SENS.alta.snr, harm: [1, 2, 3, 4] } : Tara.forNote(nn, this.sensName);
+        const bd = this.band(pre, post, nn.midi, th.harm);
+        if (bd.rise >= 6 && bd.snr >= th.snr && this.judge(pre, post, g).ok) { this.lastOn = now; this.onset({ t: now, pre, lev: lev - this.nfLev, via: 'presenza' }, post); }
+      }
+    }
     if (this.mode === 'tempo') this.clock(now);
+    const dt = performance.now() - t0; this.calc = (this.calc || dt) * 0.95 + dt * 0.05;
   },
   onset(o, post) {
     this.lastBand = null;
-    const dbg = () => { const b = this.lastBand; if (b) $('liveDbg').textContent = `ultimo attacco: ${C.noteName(b.m)} ${b.snr >= b.need && b.ton.ok ? 'sentita' : b.ton.ok ? 'debole' : 'non è una nota'} (+${Math.round(b.snr)} dB sul rumore, ${b.ton.cnt} armoniche nette)`; };
-    setTimeout(() => { dbg(); (window.__live = window.__live || []).push({ t: +o.t.toFixed(2), pos: this.pos, ...(this.lastBand || {}) }); }, 0);
+    const dbg = () => { const b = this.lastBand; if (b) $('liveDbg').textContent = `ultimo attacco: ${C.noteName(b.m)} ${b.snr >= b.need && b.ton.ok ? 'sentita' : b.ton.ok ? 'debole' : 'non è una nota'} (+${Math.round(b.snr)} dB sul rumore, ${b.ton.cnt} armoniche nette) · calcolo ${(this.calc || 0).toFixed(1)} ms`; };
+    setTimeout(() => { dbg(); const b = this.lastBand; this.log.push({ t: +(o.t - this.tStart).toFixed(2), pos: this.pos, via: o.via || 'attacco', lev: Math.round(o.lev), ...(b ? { m: b.m, snr: Math.round(b.snr), rise: Math.round(b.rise), need: b.need, ton: b.ton } : {}) }); window.__live = this.log; }, 0);
     if (this.mode === 'tara') {
       const g = this.groups[this.pos]; if (!g) return;
       if (o.t < (this.acceptedAt || 0) + 0.3) return;
@@ -953,6 +973,14 @@ $('taraBtn').onclick = () => { Live.wantTara = true; Live.start(); };
 $('liveBtn').onclick = () => Live.start();
 $('liveStop').onclick = () => { Drill.stopAll(); Live.stop(); };
 $('liveSkip').onclick = () => Live.skip();
+$('diagBtn').onclick = () => {
+  const d = Live.diag; if (!d) return;
+  const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+  const dl = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000); };
+  dl(d.blob, `corde-prova-${stamp}.${(d.blob.type.includes('ogg') ? 'ogg' : d.blob.type.includes('mp4') ? 'm4a' : 'webm')}`);
+  setTimeout(() => dl(new Blob([JSON.stringify(d.info, null, 1)], { type: 'application/json' }), `corde-prova-${stamp}.json`), 600);
+  toast('Scaricati audio e dati della prova: mandali a Claude in chat.');
+};
 
 /* frasi semplici dagli errori */
 function issues(res, sc) {
