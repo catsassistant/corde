@@ -100,6 +100,7 @@ dialog::backdrop{background:#0008}
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--wood);color:#f6e8cc;padding:10px 18px;border-radius:12px;z-index:9;max-width:90vw}
 .avviso{margin-top:10px;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,var(--bad) 14%,var(--paper));border:1.5px solid var(--bad);font-size:15px}
 .avviso.ok{background:color-mix(in srgb,var(--ok) 12%,var(--paper));border-color:var(--ok)}
+.live{position:sticky;top:0;z-index:5;box-shadow:0 4px 12px #0002;margin:10px 0;padding:10px;border-radius:12px;background:color-mix(in srgb,var(--brass) 14%,var(--paper))}
 .hide{display:none!important}
 @media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal}.stack td:empty{display:none}}
 </style>
@@ -229,8 +230,15 @@ dialog::backdrop{background:#0008}
       </div>
       <div class="card" id="recCard">
         <h3>Suona e controlla</h3>
+        <div id="liveBox">
+          <div class="row">
+            <button class="btn brass" id="liveBtn">Suona dal vivo</button>
+            <select id="liveMode" aria-label="Modo"><option value="aspetta">Aspetta me</option><option value="tempo">A tempo</option></select>
+          </div>
+          <p class="small mute" style="margin-top:6px">Le note si colorano mentre suoni. Per un controllo più preciso, registra e analizza dopo:</p>
+        </div>
         <div class="rec" id="recLive">
-          <button class="btn brass" id="recBtn"><span class="dot"></span> Registra</button>
+          <button class="btn" id="recBtn"><span class="dot"></span> Registra e analizza</button>
           <div class="meter"><i id="lvl"></i></div><span id="recTime" class="small mute"></span>
         </div>
         <div class="row" style="margin-top:8px">
@@ -248,6 +256,11 @@ dialog::backdrop{background:#0008}
         <div class="progress hide" id="anProg"><i></i></div>
       </div>
     </div>
+    <div class="live hide" id="livePanel">
+            <div class="row" style="justify-content:space-between;align-items:baseline"><b id="liveNext" style="font-size:22px">–</b><span class="small mute" id="liveCount"></span></div>
+            <div class="meter" style="margin:6px 0"><i id="liveLvl"></i></div>
+            <div class="row"><button class="btn" id="liveSkip">Salta nota</button><button class="btn" id="liveStop">Fine</button></div>
+          </div>
     <div class="legend" id="legend"><span><i style="background:var(--ok)"></i>giusta</span><span><i style="background:var(--weak)"></i>debole</span><span><i style="background:var(--bad)"></i>sbagliata o mancante</span><span><i style="background:var(--late)"></i>fuori tempo</span></div>
     <div class="scorebox" id="score"><div class="msg">Caricamento dello spartito…</div></div>
     <div id="risultati" class="hide">
