@@ -609,6 +609,9 @@ function localStamp() { const d = new Date(); return `${dayStr(d)}T${pad(d.getHo
 function inClaude() { return !!(window.claude && window.claude.use); }
 
 /* ---------------- Dal vivo: ascolta e colora mentre suoni ---------------- */
+/* sensibilità del dal vivo: lev = dB sopra il rumore per un attacco, snr = dB della nota attesa sul rumore, rise = dB di crescita nella sua banda */
+const SENS = { bassa: { lev: 18, snr: 22, rise: 5 }, media: { lev: 13, snr: 16, rise: 3 }, alta: { lev: 9, snr: 11, rise: 2 } };
+try { const v = localStorage.getItem('corde-sens'); if (v && SENS[v]) $('liveSens').value = v; } catch {}
 const Live = {
   on: false,
   async start() {
@@ -630,7 +633,9 @@ const Live = {
     const els = st.noteEls();
     let stops = null; if (st.osmd) { try { stops = st.cursorStops(played); st.osmd.cursor.show(); } catch { stops = null; } }
     Object.assign(this, { on: true, stream, src, anS, anL, sr, played, groups, els, stops, pos: 0, cpos: 0, mode: $('liveMode').value, bpm: +$('bpm').value,
-      fS: new Float32Array(anS.frequencyBinCount), fL: new Float32Array(anL.frequencyBinCount), prevS: null, flux: [], ring: [], pending: [], lastOn: 0, results: [], t0: 0 });
+      fS: new Float32Array(anS.frequencyBinCount), fL: new Float32Array(anL.frequencyBinCount), prevS: null, flux: [], ring: [], pending: [], lastOn: 0, results: [], t0: 0,
+      sens: SENS[$('liveSens').value] || SENS.media, cal: [], calUntil: ctx.currentTime + 1.2, nfS: null, nfL: null, nfLev: -100, levHist: [] });
+    try { localStorage.setItem('corde-sens', $('liveSens').value); } catch {}
     $('livePanel').classList.remove('hide'); $('liveBtn').textContent = 'In ascolto…'; $('liveBtn').disabled = true;
     $('liveSkip').classList.toggle('hide', this.mode !== 'aspetta');
     $('livePanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -638,10 +643,9 @@ const Live = {
     if (this.mode === 'tempo') {
       const spq = 60 / this.bpm, out = new Float32Array(Math.ceil(spq * 4 * 44100) + 2000);
       for (let i = 0; i < 4; i++) C.click(out, 44100, i * spq, i === 0);
-      Audio.play(out, 44100); this.show('Pronti…');
-      this.t0 = ctx.currentTime + spq * 4; // istante della prima nota
+      this.countIn = out; this.spq = spq;
     }
-    this.show();
+    this.show('Silenzio un attimo: misuro il rumore…');
     this.timer = setInterval(() => this.tick(), 10);
   },
   stop(silent) {
@@ -677,8 +681,20 @@ const Live = {
     return s;
   },
   /* giudica un attacco: quali note sento? */
+  /* quanto la nota m sporge dal rumore di fondo (dB) e quanto è cresciuta rispetto a prima dell'attacco */
+  band(pre, post, m) {
+    const binHz = this.sr / this.anL.fftSize; let snr = -99, rise = -99;
+    for (let h = 1; h <= 4; h++) {
+      const b = Math.round(440 * Math.pow(2, (m - 69) / 12) * h / binHz); if (b >= post.length - 2) break;
+      let a = 0, k0 = b; for (let k = b - 1; k <= b + 1; k++) if (post[k] > a) { a = post[k]; k0 = k; }
+      const s = 20 * Math.log10(a / (this.nfL[k0] || 1e-7));
+      const r = 20 * Math.log10(a / (Math.max(pre[k0 - 1], pre[k0], pre[k0 + 1]) || 1e-7));
+      if (s > snr) { snr = s; rise = r; }
+    }
+    return { snr, rise };
+  },
   judge(pre, post, g) {
-    const binHz = this.sr / this.anL.fftSize;
+    const binHz = this.sr / this.anL.fftSize, sens = this.sens;
     const flux = post.map((v, i) => Math.max(0, v - pre[i] * 0.9));
     const S = {}, F = {}, P = {}; let mS = 0, mF = 0, mP = 0;
     for (let m = 40; m <= 88; m++) { S[m] = this.harm(post, m, binHz); F[m] = this.harm(flux, m, binHz); P[m] = this.harm(pre, m, binHz); mS = Math.max(mS, S[m]); mF = Math.max(mF, F[m]); mP = Math.max(mP, P[m]); }
@@ -687,8 +703,9 @@ const Live = {
     for (const m of exp) {
       const ringing = P[m] / (mP || 1) > 0.3 && mP > mS * 0.15;
       const p = ringing ? F[m] / (mF || 1) : Math.max(0.8 * S[m] / (mS || 1), F[m] / (mF || 1));
-      if (p >= 0.33) present++;
-      for (let d = -3; d <= 3; d++) { const z = m + d; if (!d || exp.includes(z) || z < 40 || z > 88) continue; const v = F[z] / (mF || 1); if (v > wrongV && v > 0.6 && v > p * 1.6 && S[z] / (mS || 1) > 0.5 && S[z] > S[m] * 1.2) { wrongV = v; wrong = z; } }
+      const bd = this.band(pre, post, m); this.lastBand = { m, ...bd };
+      if (p >= 0.33 && bd.snr >= sens.snr && bd.rise >= sens.rise) present++;
+      for (let d = -3; d <= 3; d++) { const z = m + d; if (!d || exp.includes(z) || z < 40 || z > 88) continue; const v = F[z] / (mF || 1); if (v > wrongV && v > 0.6 && v > p * 1.6 && S[z] / (mS || 1) > 0.5 && S[z] > S[m] * 1.2 && this.band(pre, post, z).snr >= sens.snr + 6) { wrongV = v; wrong = z; } }
     }
     const need = exp.length === 1 ? 1 : Math.ceil(exp.length / 2);
     return { ok: present >= need, wrong };
@@ -700,16 +717,41 @@ const Live = {
     this.anL.getFloatFrequencyData(this.fL);
     const big = new Float32Array(this.fL.length); for (let i = 0; i < big.length; i++) big[i] = Math.pow(10, Math.max(-140, this.fL[i]) / 20);
     this.ring.push({ t: now, spec: big }); while (this.ring.length && now - this.ring[0].t > 0.5) this.ring.shift();
-    // livello
-    let pk = -140; for (let i = 2; i < 200; i++) pk = Math.max(pk, this.fS[i]); $('liveLvl').style.width = Math.max(0, Math.min(100, (pk + 100) * 1.4)) + '%';
-    // flusso spettrale
+    // livello nella banda della chitarra (70–5000 Hz), in dB di potenza
     const nb = Math.min(this.fS.length, Math.round(5000 / (this.sr / this.anS.fftSize)));
+    let pw = 0; for (let i = 2; i < nb; i++) pw += Math.pow(10, Math.max(-140, this.fS[i]) / 10);
+    const lev = 10 * Math.log10(pw + 1e-14);
+    this.levHist.push({ t: now, lev }); while (this.levHist.length && now - this.levHist[0].t > 0.3) this.levHist.shift();
+    const pct = v => Math.max(0, Math.min(100, (v + 90) * 1.25));
+    $('liveLvl').style.width = pct(lev) + '%';
+    // 1) i primi 1,2 s: misuro il rumore di fondo (niente note)
+    if (this.nfL == null) {
+      this.cal.push({ lev, L: big });
+      if (now < this.calUntil) return;
+      const levs = this.cal.map(c => c.lev).sort((a, b) => a - b); this.nfLev = levs[Math.floor(levs.length / 2)];
+      this.nfL = new Float32Array(big.length);
+      for (let i = 0; i < big.length; i++) { const v = this.cal.map(c => c.L[i]).sort((a, b) => a - b); this.nfL[i] = v[Math.floor(v.length / 2)] * 1.5 + 1e-7; }
+      this.cal = null; this.ring = [];
+      $('liveSoglia').style.left = pct(this.nfLev + this.sens.lev) + '%';
+      if (this.mode === 'tempo') { Audio.play(this.countIn, 44100); this.t0 = now + this.spq * 4; this.show('Pronti…'); }
+      else this.show();
+      return;
+    }
+    // 2) il rumore si aggiorna piano, solo quando è davvero silenzio
+    if (lev < this.nfLev + 4 && now - this.lastOn > 1) {
+      this.nfLev = this.nfLev * 0.995 + lev * 0.005;
+      for (let i = 0; i < big.length; i++) this.nfL[i] = this.nfL[i] * 0.995 + big[i] * 1.5 * 0.005;
+      $('liveSoglia').style.left = pct(this.nfLev + this.sens.lev) + '%';
+    }
+    const before = this.levHist[0] ? Math.min(...this.levHist.filter(h => now - h.t > 0.06).map(h => h.lev).concat([lev])) : lev;
+    const pk = lev;
     let fx = 0; if (this.prevS) for (let i = 2; i < nb; i++) { const d = Math.max(-100, this.fS[i]) - Math.max(-100, this.prevS[i]); if (d > 0) fx += d; }
     this.prevS = Float32Array.from(this.fS);
     this.flux.push(fx); if (this.flux.length > 60) this.flux.shift();
     const med = this.flux.slice().sort((a, b) => a - b)[Math.floor(this.flux.length / 2)] || 0;
-    const thr = Math.max(med * 2.2, 60 * nb / 100);
-    if (fx > thr && now - this.lastOn > 0.1 && pk > -75) {
+    const thr = Math.max(med * 2.5, 90 * nb / 100);
+    // 3) un attacco vale solo se: il flusso salta, il livello supera il rumore di sens.lev dB ed è appena cresciuto di almeno 4 dB
+    if (fx > thr && now - this.lastOn > 0.12 && pk > this.nfLev + this.sens.lev && lev - before >= 4) {
       this.lastOn = now;
       const pre = (this.ring.find(r => r.t >= now - 0.09) || this.ring[0]).spec;
       this.pending.push({ t: now, pre });
@@ -720,6 +762,9 @@ const Live = {
     if (this.mode === 'tempo') this.clock(now);
   },
   onset(o, post) {
+    this.lastBand = null;
+    const dbg = () => { const b = this.lastBand; if (b) $('liveDbg').textContent = `ultimo attacco: ${C.noteName(b.m)} ${b.snr >= this.sens.snr ? 'sentita' : 'debole'} (+${Math.round(b.snr)} dB sul rumore)`; };
+    setTimeout(() => { dbg(); (window.__live = window.__live || []).push({ t: +o.t.toFixed(2), pos: this.pos, ...(this.lastBand || {}) }); }, 0);
     if (this.mode === 'aspetta') {
       const g = this.groups[this.pos]; if (!g) return;
       if (o.t < (this.acceptedAt || 0) + 0.16) return; // coda dell'attacco appena accettato
@@ -745,6 +790,7 @@ const Live = {
     this.cursorTo(this.pos); this.show();
   },
   clock(now) {
+    if (!this.t0) return;
     const spq = 60 / this.bpm, tq = (now - this.t0) / spq;
     if (tq < 0) { this.show('Pronti… ' + Math.ceil(-tq)); return; }
     // le note scadute senza attacco giusto: mancanti

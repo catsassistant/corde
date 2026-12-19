@@ -75,7 +75,7 @@ input[type=range]{width:100%;accent-color:var(--wood2)}
 .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:14px;margin:8px 0}
 .legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-1px}
 .rec{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
-.meter{flex:1 1 160px;height:12px;border-radius:9px;background:var(--line);overflow:hidden}
+.meter{flex:1 1 160px;position:relative;height:12px;border-radius:9px;background:var(--line);overflow:hidden}
 .meter i{display:block;height:100%;width:0;background:var(--bad);transition:width .08s}
 .dot{width:12px;height:12px;border-radius:50%;background:var(--bad);display:inline-block}
 @media(prefers-reduced-motion:no-preference){.recording .dot{animation:bl 1s infinite}}
@@ -234,6 +234,7 @@ dialog::backdrop{background:#0008}
           <div class="row">
             <button class="btn brass" id="liveBtn">Suona dal vivo</button>
             <select id="liveMode" aria-label="Modo"><option value="aspetta">Aspetta me</option><option value="tempo">A tempo</option></select>
+            <select id="liveSens" aria-label="Sensibilità"><option value="bassa">Sensibilità bassa</option><option value="media" selected>Sensibilità media</option><option value="alta">Sensibilità alta</option></select>
           </div>
           <p class="small mute" style="margin-top:6px">Le note si colorano mentre suoni. Per un controllo più preciso, registra e analizza dopo:</p>
         </div>
@@ -258,7 +259,8 @@ dialog::backdrop{background:#0008}
     </div>
     <div class="live hide" id="livePanel">
             <div class="row" style="justify-content:space-between;align-items:baseline"><b id="liveNext" style="font-size:22px">–</b><span class="small mute" id="liveCount"></span></div>
-            <div class="meter" style="margin:6px 0"><i id="liveLvl"></i></div>
+            <div class="meter" style="margin:6px 0;position:relative"><i id="liveLvl"></i><b id="liveSoglia" title="soglia" style="position:absolute;top:0;bottom:0;width:2px;background:var(--ink);left:0"></b></div>
+            <div class="small mute" id="liveDbg" style="min-height:1.3em"></div>
             <div class="row"><button class="btn" id="liveSkip">Salta nota</button><button class="btn" id="liveStop">Fine</button></div>
           </div>
     <div class="legend" id="legend"><span><i style="background:var(--ok)"></i>giusta</span><span><i style="background:var(--weak)"></i>debole</span><span><i style="background:var(--bad)"></i>sbagliata o mancante</span><span><i style="background:var(--late)"></i>fuori tempo</span></div>
