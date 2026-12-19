@@ -721,6 +721,31 @@ const Live = {
     }
     return { snr, rise };
   },
+  /* è davvero una nota? Le armoniche della nota m devono essere picchi stretti, molto sopra lo spettro
+     che sta FRA le armoniche (un battito di mani, un colpo o un fruscio alzano tutto allo stesso modo).
+     exp = tutte le note attese, per non contare le loro armoniche come "fra". */
+  tonal(post, m, exp, need, pre) {
+    const binHz = this.sr / this.anL.fftSize, hi = Math.min(4500, this.sr / 2 - 100), lo = 70;
+    const d = k => 20 * Math.log10((post[k] || 1e-9) / (this.nfL[k] || 1e-7));
+    const kLo = Math.ceil(lo / binHz), kHi = Math.floor(hi / binHz);
+    const near = new Uint8Array(kHi + 2);
+    for (const e of exp) { const f = 440 * Math.pow(2, (e - 69) / 12); for (let h = 1; f * h < hi; h++) { const c = f * h / binHz, w = Math.max(2, Math.ceil(c * 0.03)); for (let k = Math.max(0, Math.floor(c - w)); k <= Math.min(kHi, Math.ceil(c + w)); k++) near[k] = 1; } }
+    const fra = []; for (let k = kLo; k <= kHi; k++) if (!near[k]) fra.push(d(k));
+    fra.sort((a, b) => a - b); const B = fra.length ? fra[Math.floor(fra.length * 0.75)] : 0; // il 75° percentile fra le armoniche
+    // quanto è cresciuto lo spettro fra le armoniche (un colpo alza tutto: la nota deve crescere di più)
+    let rB = 0; if (pre) { const r = []; for (let k = kLo; k <= kHi; k += 2) if (!near[k]) r.push(20 * Math.log10((post[k] || 1e-9) / (pre[k] || 1e-9))); r.sort((a, b) => a - b); rB = r.length ? r[Math.floor(r.length / 2)] : 0; }
+    const f0 = 440 * Math.pow(2, (m - 69) / 12); let cnt = 0, best = -99, lowOk = false;
+    for (let h = 1; h <= 8 && f0 * h < hi; h++) {
+      const c = f0 * h / binHz, w = Math.max(1, Math.round(c * 0.015)); let k0 = Math.round(c), a = 0;
+      for (let k = Math.round(c) - w; k <= Math.round(c) + w; k++) if (post[k] > a) { a = post[k]; k0 = k; }
+      // picco locale: più alto dei vicini a ±3 bin
+      const loc = a > (post[k0 - 3] || 0) * 1.6 && a > (post[k0 + 3] || 0) * 1.6;
+      const ct = d(k0) - B;
+      if (loc && ct >= need) { cnt++; if (h <= 3) lowOk = true; }
+      best = Math.max(best, ct);
+    }
+    return { cnt, contrast: Math.round(best), ok: cnt >= 2 && lowOk, rB: Math.round(rB) };
+  },
   judge(pre, post, g) {
     const binHz = this.sr / this.anL.fftSize, sens = this.sens;
     const flux = post.map((v, i) => Math.max(0, v - pre[i] * 0.9));
@@ -732,13 +757,15 @@ const Live = {
       const m = nn.midi, th = this.mode === 'tara' ? { snr: SENS.alta.snr, harm: [1, 2, 3, 4] } : Tara.forNote(nn, this.sensName);
       const ringing = P[m] / (mP || 1) > 0.3 && mP > mS * 0.15;
       const p = ringing ? F[m] / (mF || 1) : Math.max(0.8 * S[m] / (mS || 1), F[m] / (mF || 1));
-      const bd = this.band(pre, post, m, th.harm); this.lastBand = { m, ...bd, need: th.snr };
-      if (p >= 0.33 && bd.snr >= th.snr && bd.rise >= sens.rise) present++;
-      for (let d = -3; d <= 3; d++) { const z = m + d; if (!d || exp.includes(z) || z < 40 || z > 88) continue; const v = F[z] / (mF || 1); if (v > wrongV && v > 0.6 && v > p * 1.6 && S[z] / (mS || 1) > 0.5 && S[z] > S[m] * 1.2 && this.band(pre, post, z).snr >= th.snr + 6) { wrongV = v; wrong = z; } }
+      const bd = this.band(pre, post, m, th.harm), tn = this.tonal(post, m, exp, this.tonNeed(), pre);
+      this.lastBand = { m, ...bd, need: th.snr, ton: tn };
+      if (p >= 0.33 && bd.snr >= th.snr && bd.rise >= sens.rise && tn.ok) present++;
+      for (let d = -3; d <= 3; d++) { const z = m + d; if (!d || exp.includes(z) || z < 40 || z > 88) continue; const v = F[z] / (mF || 1); if (v > wrongV && v > 0.6 && v > p * 1.6 && S[z] / (mS || 1) > 0.5 && S[z] > S[m] * 1.2 && this.band(pre, post, z).snr >= th.snr + 6 && this.tonal(post, z, [z], this.tonNeed() + 3).ok) { wrongV = v; wrong = z; } }
     }
     const need = exp.length === 1 ? 1 : Math.ceil(exp.length / 2);
     return { ok: present >= need, wrong };
   },
+  tonNeed() { return { bassa: 18, media: 14, alta: 10 }[this.sensName] || 14; },
   tick() {
     if (!this.on) return;
     const ctx = Audio.ctx, now = ctx.currentTime;
@@ -792,7 +819,7 @@ const Live = {
   },
   onset(o, post) {
     this.lastBand = null;
-    const dbg = () => { const b = this.lastBand; if (b) $('liveDbg').textContent = `ultimo attacco: ${C.noteName(b.m)} ${b.snr >= b.need ? 'sentita' : 'debole'} (+${Math.round(b.snr)} dB sul rumore)`; };
+    const dbg = () => { const b = this.lastBand; if (b) $('liveDbg').textContent = `ultimo attacco: ${C.noteName(b.m)} ${b.snr >= b.need && b.ton.ok ? 'sentita' : b.ton.ok ? 'debole' : 'non è una nota'} (+${Math.round(b.snr)} dB sul rumore, ${b.ton.cnt} armoniche nette)`; };
     setTimeout(() => { dbg(); (window.__live = window.__live || []).push({ t: +o.t.toFixed(2), pos: this.pos, ...(this.lastBand || {}) }); }, 0);
     if (this.mode === 'tara') {
       const g = this.groups[this.pos]; if (!g) return;
