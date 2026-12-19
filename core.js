@@ -755,9 +755,11 @@ function pieces() {
   // Romance (anonimo), prime 4 battute: terzine con melodia sul cantino, Si e Sol a vuoto, Mi basso
   {
     const t = 1 / 3, seq = [];
-    const bar = mel => mel.forEach((m, i) => { seq.push(ev(t, ...(i === 0 ? [n('E2'), N(1, m)] : [N(1, m)]))); seq.push(ev(t, n('B3'))); seq.push(ev(t, n('G3'))); });
+    // Mi minore: Si e Sol a vuoto, basso Mi; La minore: barré al V (Mi sulla 2ª, Do sulla 3ª), basso La a vuoto
+    const bar = (mel, am) => mel.forEach((m, i) => { seq.push(ev(t, ...(i === 0 ? [am ? n('A2') : n('E2'), N(1, m)] : [N(1, m)]))); seq.push(ev(t, am ? N(2, 5) : n('B3'))); seq.push(ev(t, am ? N(3, 5) : n('G3'))); });
     bar([7, 7, 7]); bar([7, 5, 3]); bar([3, 2, 0]); bar([0, 3, 7]);
-    L.push({ id: 'pd-romance', titolo: 'Romance (inizio)', autore: 'Anonimo, battute 1–4', livello: 2, tempo: 60, scopo: 'Terzine a-m-i sulle prime tre corde, pollice sul Mi basso. Melodia al VII tasto.', xml: xmlFromSeq('Romance', seq, { tempo: 60, beats: 3, composer: 'Anonimo' }) });
+    bar([12, 12, 12]); bar([12, 10, 8]); bar([8, 7, 5], 1); bar([5, 7, 8], 1);
+    L.push({ id: 'pd-romance', titolo: 'Giochi proibiti — Romance (inizio)', autore: 'Anonimo, battute 1–8', livello: 2, tempo: 60, scopo: 'Terzine a-m-i sulle prime tre corde, pollice sul basso. Melodia sul cantino dal VII al XII tasto, poi barré al V.', xml: xmlFromSeq('Romance', seq, { tempo: 60, beats: 3, composer: 'Anonimo' }) });
   }
   return L;
 }
