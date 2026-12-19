@@ -1,0 +1,717 @@
+/* Corde — interfaccia. Funziona dentro claude.ai (dati nel db dell'artifact, registrazioni caricate)
+   e fuori (dati sul telefono, microfono dal vivo). */
+{
+const C = window.Corde;
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const pad = n => String(n).padStart(2, '0');
+const dayStr = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parseDay = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const daysBetween = (a, b) => Math.round((parseDay(b) - parseDay(a)) / 864e5);
+const addDays = (s, n) => { const d = parseDay(s); d.setDate(d.getDate() + n); return dayStr(d); };
+const pct = x => x == null ? '–' : Math.round(x * 100) + '%';
+const GIORNI = ['domenica', 'lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato'];
+const MESI = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre'];
+function toast(msg, ms = 3200) { const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.append(t); setTimeout(() => t.remove(), ms); }
+function setStatus(t) { $('status').textContent = t; }
+
+/* ---------------- Archivio: db di claude.ai oppure IndexedDB sul telefono ---------------- */
+const Store = {
+  mode: 'locale', db: null, idb: null, queue: {},
+  async init() {
+    if (window.claude && typeof window.claude.use === 'function') {
+      setStatus('Collegamento all\'archivio…');
+      const db = await Promise.race([window.claude.use('db').catch(() => null), wait(15000).then(() => null)]);
+      if (db) { this.db = db; this.mode = 'claude'; return; }
+    }
+    this.idb = await new Promise(res => {
+      try {
+        const r = indexedDB.open('corde', 1);
+        r.onupgradeneeded = () => r.result.createObjectStore('kv');
+        r.onsuccess = () => res(r.result); r.onerror = () => res(null);
+      } catch { res(null); }
+    });
+  },
+  _tx(mode, fn) {
+    return new Promise((res, rej) => {
+      if (!this.idb) return res(fn ? fn(null) : null);
+      const tx = this.idb.transaction('kv', mode), st = tx.objectStore('kv'); let out;
+      const req = fn(st); if (req) req.onsuccess = () => out = req.result;
+      tx.oncomplete = () => res(out); tx.onerror = () => rej(tx.error);
+    });
+  },
+  async get(path) {
+    if (this.db) { const s = await this.db.doc(path).get(); return s.exists ? JSON.parse(JSON.stringify(s.data())) : null; }
+    if (!this.idb) { try { return JSON.parse(localStorage.getItem('corde:' + path)); } catch { return null; } }
+    return (await this._tx('readonly', st => st.get(path))) || null;
+  },
+  set(path, data) { // una scrittura alla volta per documento
+    const run = async () => {
+      if (this.db) return this.db.doc(path).set(data);
+      if (!this.idb) { try { localStorage.setItem('corde:' + path, JSON.stringify(data)); } catch {} return; }
+      return this._tx('readwrite', st => st.put(data, path));
+    };
+    const p = (this.queue[path] || Promise.resolve()).then(run, run);
+    this.queue[path] = p.catch(() => {});
+    return p;
+  },
+  async del(path) {
+    if (this.db) return this.db.doc(path).delete();
+    if (!this.idb) { localStorage.removeItem('corde:' + path); return; }
+    return this._tx('readwrite', st => st.delete(path));
+  },
+  async list(col) {
+    if (this.db) { const s = await this.db.collection(col).get(); return s.docs.map(d => ({ id: d.id, ...JSON.parse(JSON.stringify(d.data())) })); }
+    if (!this.idb) {
+      const out = []; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith('corde:' + col + '/')) out.push({ id: k.split('/').pop(), ...JSON.parse(localStorage.getItem(k)) }); }
+      return out;
+    }
+    const keys = await this._tx('readonly', st => st.getAllKeys());
+    const out = [];
+    for (const k of keys || []) if (String(k).startsWith(col + '/') && String(k).split('/').length === col.split('/').length + 1) out.push({ id: String(k).split('/').pop(), ...(await this.get(k)) });
+    return out;
+  }
+};
+
+/* testo compresso e spezzato (i documenti hanno un limite di 256 KiB) */
+async function packText(text) {
+  try {
+    const gz = await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+    let s = ''; const u = new Uint8Array(gz); for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+    return { enc: 'gzip64', data: btoa(s) };
+  } catch { return { enc: 'raw', data: text }; }
+}
+async function unpackText(enc, data) {
+  if (enc === 'raw') return data;
+  const bin = atob(data), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+}
+const CHUNK = 180000;
+async function saveScoreFile(id, kind, text) {
+  const p = await packText(text);
+  const parts = []; for (let i = 0; i < p.data.length; i += CHUNK) parts.push(p.data.slice(i, i + CHUNK));
+  for (let i = 0; i < parts.length; i++) await Store.set(`spartiti/${id}~${i}`, { d: parts[i] });
+  await Store.set(`spartiti/${id}`, { kind, enc: p.enc, n: parts.length });
+}
+async function loadScoreFile(id) {
+  const meta = await Store.get(`spartiti/${id}`); if (!meta) return null;
+  let s = ''; for (let i = 0; i < meta.n; i++) { const c = await Store.get(`spartiti/${id}~${i}`); if (!c) throw new Error('Spartito incompleto'); s += c.d; }
+  return { kind: meta.kind, text: await unpackText(meta.enc, s) };
+}
+
+/* ---------------- Dati in memoria ---------------- */
+const S = { brani: [], es: C.exercises(), pd: C.pieces(), sess: {}, loaded: false };
+const monthKey = (d = dayStr()) => d.slice(0, 7);
+async function loadMonth(k) { if (!S.sess[k]) S.sess[k] = (await Store.get('sessioni/' + k)) || { voci: [], minuti: {} }; return S.sess[k]; }
+async function loadAll() {
+  const all = await Store.list('brani');
+  S.brani = all;
+  const now = dayStr(); await loadMonth(monthKey(now)); await loadMonth(monthKey(addDays(now, -31)));
+  S.loaded = true;
+}
+const brano = id => S.brani.find(b => b.id === id);
+const esercizio = id => S.es.find(e => e.id === id) || S.pd.find(e => e.id === id);
+function allSessions() { return Object.values(S.sess).flatMap(m => m.voci || []).sort((a, b) => b.quando.localeCompare(a.quando)); }
+function minutesOn(day) { const m = S.sess[monthKey(day)]; return (m && m.minuti && m.minuti[day]) || 0; }
+
+/* ---------------- Navigazione ---------------- */
+const views = ['oggi', 'brani', 'esercizi', 'diario', 'studio'];
+function route() {
+  const h = (location.hash || '#oggi').slice(1);
+  let v = h.startsWith('brano-') ? 'studio' : (views.includes(h) ? h : 'oggi');
+  views.forEach(x => $('v-' + x).classList.toggle('on', x === v));
+  const tab = v === 'studio' ? (h.slice(6).startsWith('es-') ? 'esercizi' : 'brani') : v;
+  document.querySelectorAll('#nav a').forEach(a => { if (a.getAttribute('href') === '#' + tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  if (v !== 'studio') Studio.leave();
+  if (!S.loaded) return;
+  if (v === 'oggi') renderOggi();
+  if (v === 'brani') renderBrani();
+  if (v === 'esercizi') renderEsercizi();
+  if (v === 'diario') renderDiario();
+  if (v === 'studio') Studio.open(h.slice(6));
+  window.scrollTo(0, 0);
+}
+addEventListener('hashchange', route);
+
+/* ---------------- Oggi: piano di studio ---------------- */
+function lastSessionOf(id) { return allSessions().find(s => s.brano === id); }
+function plan(durata) {
+  const today = dayStr();
+  const warm = Math.max(5, Math.round(durata * 0.2)), met = Math.round(durata * 0.45), rep = durata - warm - met;
+  const steps = [];
+  // riscaldamento: l'esercizio fatto meno di recente (livello 1 prima)
+  const esState = S.es.map(e => ({ e, last: (brano(e.id) || {}).ultima || '0000' }));
+  esState.sort((a, b) => a.last.localeCompare(b.last) || a.e.livello - b.e.livello);
+  const ex = esState[0].e, exS = brano(ex.id);
+  steps.push({ min: warm, tipo: 'Riscaldamento', id: ex.id, titolo: ex.titolo, testo: exS && exS.bpm ? `Ultima volta ${exS.bpm} bpm con ${pct(exS.acc)} di note giuste.` : ex.scopo, bpm: exS && exS.acc >= .9 ? Math.min(160, (exS.bpm || ex.tempo) + 4) : ex.tempo });
+  // metodo: il brano in studio, altrimenti il prossimo da iniziare
+  const metodo = S.brani.filter(b => b.categoria === 'metodo').sort((a, b) => (a.ordine || 999) - (b.ordine || 999) || a.titolo.localeCompare(b.titolo));
+  const cur = metodo.find(b => b.stato === 'in studio') || metodo.find(b => b.stato !== 'imparato');
+  if (cur) {
+    const weak = weakRange(cur);
+    steps.push({ min: met, tipo: 'Metodo', id: cur.id, titolo: cur.titolo, range: weak, bpm: weak ? Math.round((cur.bpm || cur.bpmObiettivo || 60) * 0.85) : null,
+      testo: weak ? `Prima le battute ${weak[0] + 1}–${weak[1] + 1}, le più deboli dell'ultima volta, poi tutto il brano.` : (cur.ultima ? `Tutto il brano, punta a ${cur.bpmObiettivo || 60} bpm.` : 'Prima ascoltalo, poi suonalo lento, una sezione alla volta.') });
+  } else steps.push({ min: met, tipo: 'Metodo', titolo: 'Carica il metodo', testo: 'Carica le lezioni del Carulli o dell\'Aguado nella sezione Brani: da lì preparo il percorso.', link: '#brani' });
+  // repertorio: quello in scadenza, altrimenti il più vecchio
+  const reps = S.brani.filter(b => b.categoria === 'repertorio' && !b.id.startsWith('pd-'));
+  if (reps.length) {
+    reps.sort((a, b) => (a.prossimo || '0000').localeCompare(b.prossimo || '0000') || (a.ultima || '0000').localeCompare(b.ultima || '0000'));
+    const r = reps[0], weak = weakRange(r);
+    steps.push({ min: rep, tipo: 'Repertorio', id: r.id, titolo: r.titolo, range: weak, testo: r.ultima ? (weak ? `Ripassa le battute ${weak[0] + 1}–${weak[1] + 1}, poi suonalo tutto una volta.` : 'Suonalo tutto, dall\'inizio alla fine, senza fermarti.') : 'Primo incontro: ascoltalo e leggi la prima sezione.' });
+  } else steps.push({ min: rep, tipo: 'Repertorio', titolo: 'Aggiungi un brano', testo: 'Cavatina, Chi mai, He\'s a Pirate…: carica lo spartito in Brani.', link: '#brani' });
+  const done = new Set(allSessions().filter(s => s.quando.slice(0, 10) === today).map(s => s.brano));
+  steps.forEach(s => s.done = s.id && done.has(s.id));
+  return steps;
+}
+function weakRange(b) {
+  if (!b.battute) return null;
+  const arr = Object.entries(b.battute).map(([m, a]) => [+m, a]).sort((x, y) => x[0] - y[0]);
+  let worst = null; for (const [m, a] of arr) if (a < 0.8 && (!worst || a < worst[1])) worst = [m, a];
+  if (!worst) return null;
+  return [Math.max(0, worst[0] - 1), worst[0] + 1];
+}
+function streak() {
+  let n = 0, d = dayStr();
+  if (!minutesOn(d) && !allSessions().some(s => s.quando.startsWith(d))) d = addDays(d, -1);
+  while (minutesOn(d) || allSessions().some(s => s.quando.startsWith(d))) { n++; d = addDays(d, -1); }
+  return n;
+}
+function renderOggi() {
+  const d = new Date();
+  $('oggiData').textContent = `${GIORNI[d.getDay()]} ${d.getDate()} ${MESI[d.getMonth()]}`;
+  const dur = +$('durata').value;
+  const steps = plan(dur);
+  $('oggiTitolo').textContent = steps.every(s => s.done) ? 'Fatto, per oggi' : `${dur} minuti di studio`;
+  $('steps').innerHTML = steps.map((s, i) => `<div class="step${s.done ? ' done' : ''}"><div class="min">${s.min}<small>min</small></div><div><div class="small mute">${esc(s.tipo)}${s.done ? ' · fatto' : ''}</div><h3>${esc(s.titolo)}</h3><div class="small">${esc(s.testo)}</div></div><button class="btn${i === steps.findIndex(x => !x.done) ? ' main' : ''}" data-step="${i}">${s.link ? 'Vai' : 'Inizia'}</button></div>`).join('');
+  $('steps').querySelectorAll('[data-step]').forEach(b => b.onclick = () => {
+    const s = steps[+b.dataset.step];
+    if (s.link) { location.hash = s.link; return; }
+    Studio.preset = { range: s.range || null, bpm: s.bpm || null };
+    location.hash = '#brano-' + s.id;
+  });
+  const week = Array.from({ length: 7 }, (_, i) => minutesOn(addDays(dayStr(), -i))).reduce((a, b) => a + b, 0);
+  const last = allSessions()[0];
+  $('oggiKpi').innerHTML = [
+    [streak(), 'giorni di fila'], [Math.round(week), 'minuti negli ultimi 7 giorni'],
+    [S.brani.filter(b => b.stato === 'in studio').length, 'brani in studio'],
+    [last ? pct(last.acc) : '–', last ? 'note giuste, ultima prova' : 'nessuna prova ancora']
+  ].map(([v, l]) => `<div class="kpi"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('');
+  $('artNote').textContent = last ? `ultima: ${last.titolo}` : '';
+  $('oggiNota').textContent = Store.mode === 'claude' ? 'I progressi sono salvati nel tuo archivio di claude.ai: Claude li può leggere per aggiornare la wiki.' : 'I progressi sono salvati su questo dispositivo.';
+}
+$('durata').onchange = () => { try { localStorage.setItem('corde:durata', $('durata').value); } catch {} renderOggi(); };
+try { const v = localStorage.getItem('corde:durata'); if (v) $('durata').value = v; } catch {}
+
+/* ---------------- Brani ---------------- */
+function ago(day) { if (!day) return 'mai suonato'; const n = daysBetween(day, dayStr()); return n <= 0 ? 'oggi' : n === 1 ? 'ieri' : `${n} giorni fa`; }
+function renderBrani() {
+  $('listaPronti').innerHTML = S.pd.map(e => { const st = brano(e.id) || {}; return `<div class="card piece">
+    <div class="row" style="justify-content:space-between"><span class="pill">Pronto · livello ${e.livello}</span><span class="small mute">${esc(ago(st.ultima))}</span></div>
+    <h3>${esc(e.titolo)}</h3><div class="small mute">${esc(e.autore)}</div><p class="small">${esc(e.scopo)}</p>
+    <div class="small mute">${st.acc != null ? pct(st.acc) + ' note giuste · ' + (st.bpm || e.tempo) + ' bpm' : 'Spartito e tablatura · ' + e.tempo + ' bpm'}</div>
+    <div class="row"><a class="btn main" href="#brano-${e.id}">Apri</a></div></div>`; }).join('');
+  const f = $('filtro').value;
+  const list = S.brani.filter(b => !b.id.startsWith('es-') && !b.id.startsWith('pd-') && (f === 'tutti' || b.categoria === f))
+    .sort((a, b) => (a.categoria || '').localeCompare(b.categoria || '') || (a.ordine || 999) - (b.ordine || 999) || a.titolo.localeCompare(b.titolo));
+  $('listaBrani').innerHTML = list.length ? list.map(b => `<div class="card piece">
+      <div class="row" style="justify-content:space-between"><span class="pill">${esc(b.categoria === 'metodo' ? 'Metodo' + (b.ordine ? ' · n. ' + b.ordine : '') : 'Repertorio')}</span><span class="small mute">${esc(b.stato)}</span></div>
+      <h3>${esc(b.titolo)}</h3><div class="small mute">${esc(b.autore || '')}</div>
+      <div class="bar" title="note giuste nell'ultima prova"><i style="width:${Math.round((b.acc || 0) * 100)}%"></i></div>
+      <div class="small mute">${esc(ago(b.ultima))}${b.acc != null ? ' · ' + pct(b.acc) + ' note giuste' : ''}${b.bpm ? ' · ' + b.bpm + '/' + (b.bpmObiettivo || '–') + ' bpm' : ''}</div>
+      <div class="row"><a class="btn main" href="#brano-${esc(b.id)}">Apri</a></div></div>`).join('')
+    : `<div class="card"><h3>Ancora nessun brano</h3><p class="small mute">Carica il primo spartito qui sopra. Per i PDF del Carulli, dell'Aguado o dei brani che suonavi, mandali a Claude in chat: li converto io in MusicXML.</p></div>`;
+}
+$('filtro').onchange = renderBrani;
+const drop = $('drop');
+['dragover', 'dragenter'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave', 'drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', e => importFiles([...e.dataTransfer.files]));
+$('fileScore').onchange = e => { importFiles([...e.target.files]); e.target.value = ''; };
+
+async function readScoreFile(file) {
+  const buf = await file.arrayBuffer(), u = new Uint8Array(buf);
+  if (u[0] === 0x4d && u[1] === 0x54 && u[2] === 0x68 && u[3] === 0x64) {
+    const b64 = btoa(Array.from(u, c => String.fromCharCode(c)).join(''));
+    return { kind: 'midi', text: b64, score: C.parseMIDI(buf) };
+  }
+  let text;
+  if (u[0] === 0x50 && u[1] === 0x4b) text = await C.unzipFirstXML(buf);
+  else text = new TextDecoder().decode(u);
+  if (/<score-timewise/.test(text)) throw new Error('Formato "timewise": esportalo come MusicXML normale (partwise)');
+  return { kind: 'musicxml', text, score: C.parseMusicXML(text) };
+}
+async function importFiles(files) {
+  for (const f of files) {
+    try {
+      setStatus('Leggo ' + f.name + '…');
+      const r = await readScoreFile(f);
+      const base = f.name.replace(/\.(mxl|musicxml|xml|midi?)$/i, '').replace(/[_]+/g, ' ');
+      const titolo = r.score.title || base;
+      const autore = r.score.composer || '';
+      const metodo = /carulli|aguado|carcassi|sor\b|giuliani|metodo|method|studio|étude|etude|lezione/i.test(titolo + ' ' + autore + ' ' + base);
+      const num = (base.match(/\d+/) || [])[0];
+      const id = 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+      await saveScoreFile(id, r.kind, r.text);
+      const doc = { titolo, autore, categoria: metodo ? 'metodo' : 'repertorio', ordine: metodo && num ? +num : null, stato: 'da iniziare', bpmObiettivo: Math.round(r.score.tempo) || 72, tipo: r.kind, aggiunto: dayStr(), battute: null, note: r.score.notes.length, misure: r.score.measures.length };
+      await Store.set('brani/' + id, doc);
+      S.brani.push({ id, ...doc });
+      toast(`Aggiunto: ${titolo} (${r.score.notes.length} note, ${r.score.measures.length} battute)`);
+    } catch (err) { toast(`${f.name}: ${err.message || err}`, 6000); }
+  }
+  setStatus(statusText()); renderBrani();
+}
+
+/* ---------------- Esercizi + accordatura ---------------- */
+function renderEsercizi() {
+  $('listaEs').innerHTML = S.es.map(e => { const st = brano(e.id) || {}; return `<div class="card piece">
+    <div class="row" style="justify-content:space-between"><span class="pill">Livello ${e.livello}</span><span class="small mute">${esc(ago(st.ultima))}</span></div>
+    <h3>${esc(e.titolo)}</h3><p class="small">${esc(e.scopo)}</p>
+    <div class="small mute">${st.acc != null ? pct(st.acc) + ' note giuste · ' + (st.bpm || e.tempo) + ' bpm' : 'Parti da ' + e.tempo + ' bpm'}</div>
+    <div class="row"><a class="btn main" href="#brano-${e.id}">Suona</a></div></div>`; }).join('');
+}
+const STRINGS = [[6, 'Mi', 40], [5, 'La', 45], [4, 'Re', 50], [3, 'Sol', 55], [2, 'Si', 59], [1, 'Mi', 64]];
+$('corde').innerHTML = STRINGS.map(([n, nm, m]) => `<button class="btn" data-m="${m}">${n}ª ${nm}</button>`).join('');
+$('corde').querySelectorAll('button').forEach(b => b.onclick = () => Audio.note(+b.dataset.m));
+
+/* ---------------- Audio: riproduzione ---------------- */
+const Audio = {
+  ctx: null, src: null,
+  get() { if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)(); if (this.ctx.state === 'suspended') this.ctx.resume(); return this.ctx; },
+  play(f32, sr, onEnd) {
+    const ctx = this.get(); this.stop();
+    const b = ctx.createBuffer(1, f32.length, sr); b.copyToChannel(f32, 0);
+    const s = ctx.createBufferSource(); s.buffer = b; s.connect(ctx.destination); s.onended = () => { if (this.src === s) { this.src = null; onEnd && onEnd(); } };
+    s.start(); this.src = s; this.t0 = ctx.currentTime; return s;
+  },
+  stop() { if (this.src) { const s = this.src; this.src = null; try { s.stop(); } catch {} } },
+  now() { return this.ctx ? this.ctx.currentTime - this.t0 : 0; },
+  note(m) { const sr = 44100; this.play(C.renderNotes([{ midi: m, t: 0.02, d: 2.5, v: 0.6 }], sr, 3), sr); }
+};
+
+/* ---------------- Studio ---------------- */
+const COLORS = { ok: '#2f6fd6', debole: '#d89a00', sbagliata: '#d23c2a', manca: '#d23c2a', late: '#8b4fc9' };
+const Studio = {
+  id: null, item: null, score: null, xml: null, osmd: null, view: 'spartito', result: null, recBlob: null, preset: null, fromEs: false,
+  practiceSec: 0, practiceSaved: 0, lastActive: 0,
+  async open(id) {
+    if (this.id === id && this.score) { this.applyPreset(); return; }
+    this.leave(); this.id = id; this.result = null; this.recBlob = null;
+    $('risultati').classList.add('hide'); $('consiglioTxt').textContent = '';
+    const ex = esercizio(id); this.fromEs = !!ex;
+    const isEs = id.startsWith('es-');
+    $('back').href = isEs ? '#esercizi' : '#brani'; $('back').textContent = isEs ? '← Tecnica' : '← Brani';
+    $('modifica').classList.toggle('hide', !!ex);
+    this.item = ex ? { id, titolo: ex.titolo, autore: ex.autore || 'Esercizio', bpmObiettivo: ex.tempo + 20, ...(brano(id) || {}) } : brano(id);
+    if (!this.item) { $('sTitolo').textContent = 'Brano non trovato'; $('score').innerHTML = '<div class="msg">Questo brano non c\'è più.</div>'; return; }
+    $('sTitolo').textContent = this.item.titolo;
+    $('sSotto').textContent = [this.item.autore, this.item.ultima ? 'ultima prova ' + ago(this.item.ultima) : ''].filter(Boolean).join(' · ');
+    $('score').innerHTML = '<div class="msg">Caricamento dello spartito…</div>';
+    try {
+      if (ex) { this.xml = ex.xml; this.score = C.parseMusicXML(ex.xml); }
+      else {
+        const f = await loadScoreFile(id); if (!f) throw new Error('Spartito non trovato nell\'archivio');
+        if (f.kind === 'midi') { const bin = atob(f.text), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); this.xml = null; this.score = C.parseMIDI(u.buffer); }
+        else { this.xml = f.text; this.score = C.parseMusicXML(f.text); }
+      }
+      if (this.id !== id) return;
+      C.assignFrets(this.score.notes);
+      const nm = this.score.measures.length;
+      $('da').max = $('a').max = nm; $('da').value = 1; $('a').value = nm;
+      const bpm = Math.round(this.item.bpm || (ex ? ex.tempo : Math.min(this.score.tempo || 60, 72)));
+      $('bpm').value = bpm; $('bpmLab').textContent = bpm;
+      this.view = this.xml && window.opensheetmusicdisplay ? 'spartito' : 'tab';
+      $('vista').classList.toggle('hide', !this.xml);
+      await this.draw();
+      this.applyPreset();
+      if (this.item.ultimoRisultato) this.showStored(this.item.ultimoRisultato);
+    } catch (err) { $('score').innerHTML = `<div class="msg">Non riesco ad aprire lo spartito: ${esc(err.message || err)}</div>`; }
+    this.tick();
+  },
+  applyPreset() {
+    const p = this.preset; this.preset = null; if (!p || !this.score) return;
+    if (p.range) { $('da').value = p.range[0] + 1; $('a').value = Math.min(this.score.measures.length, p.range[1] + 1); }
+    if (p.bpm) { $('bpm').value = p.bpm; $('bpmLab').textContent = p.bpm; }
+  },
+  leave() { this.stopAll(); this.savePractice(); this.id = null; this.score = null; if (this.timer) clearInterval(this.timer); this.timer = null; },
+  range() { const n = this.score.measures.length; let a = Math.max(1, Math.min(n, +$('da').value || 1)), b = Math.max(a, Math.min(n, +$('a').value || n)); return (a === 1 && b === n) ? null : [a - 1, b - 1]; },
+  async draw() {
+    const box = $('score');
+    $('vista').textContent = this.view === 'spartito' ? 'Tablatura' : 'Spartito';
+    if (this.view === 'spartito' && this.xml && window.opensheetmusicdisplay) {
+      box.innerHTML = '';
+      const div = document.createElement('div'); box.append(div);
+      this.osmd = new opensheetmusicdisplay.OpenSheetMusicDisplay(div, { autoResize: true, backend: 'svg', drawTitle: true, drawComposer: true, drawPartNames: false, followCursor: true, cursorsOptions: [{ type: 0, color: '#d4a84b', alpha: 0.5, follow: true }] });
+      this.osmd.EngravingRules.ColoringEnabled = true;
+      await this.osmd.load(this.xml);
+      this.osmd.zoom = box.clientWidth < 600 ? 0.62 : 0.85;
+      this.colorOsmd(false);
+      this.osmd.render();
+    } else { this.osmd = null; this.drawTab(); }
+  },
+  /* collega le note dello spartito disegnato alle note analizzate: battuta + istante + nome della nota */
+  colorOsmd(render = true) {
+    if (!this.osmd) return;
+    const map = {};
+    if (this.result) for (const n of this.result.notes) {
+      const src = this.score.notes[n.ref]; if (!src) continue;
+      const key = `${src.measure}|${Math.round(src.inMeasureQ * 96)}|${(((src.midiW % 12) + 12) % 12)}`;
+      const prev = map[key];
+      const sev = x => x.status === 'ok' ? (x.rhythm ? 1 : 0) : x.status === 'debole' ? 2 : 3;
+      if (!prev || sev(n) > sev(prev)) map[key] = n;
+    }
+    const sm = this.osmd.Sheet.SourceMeasures;
+    sm.forEach((m, mi) => m.VerticalSourceStaffEntryContainers.forEach(vc => vc.StaffEntries.forEach(se => se && se.VoiceEntries.forEach(ve => ve.Notes.forEach(note => {
+      if (!note.Pitch) return;
+      const p = note.Pitch, pc = ((p.FundamentalNote + Math.round(p.AccidentalHalfTones || 0)) % 12 + 12) % 12;
+      const r = map[`${mi}|${Math.round(ve.Timestamp.RealValue * 4 * 96)}|${pc}`];
+      note.NoteheadColor = r ? (r.status !== 'ok' ? COLORS[r.status] : r.rhythm ? COLORS.late : COLORS.ok) : undefined;
+    })))));
+    if (render) this.osmd.render();
+  },
+  drawTab() {
+    const box = $('score'), sc = this.score;
+    const W = Math.max(320, box.clientWidth - 16), mq = sc.beats * 4 / sc.beatType;
+    const perRow = Math.max(1, Math.floor(W / Math.max(150, mq * 46))), mw = W / perRow, gap = 12, rowH = 6 * gap + 44;
+    const res = {};
+    if (this.result) for (const n of this.result.notes) { const p = res[n.ref]; if (!p || n.status !== 'ok' || n.rhythm) res[n.ref] = n; }
+    const rows = Math.ceil(sc.measures.length / perRow);
+    let svg = `<svg width="${W}" height="${rows * rowH + 10}" viewBox="0 0 ${W} ${rows * rowH + 10}" font-family="Figtree,sans-serif">`;
+    sc.measures.forEach((m, i) => {
+      const x0 = (i % perRow) * mw, y0 = Math.floor(i / perRow) * rowH + 22;
+      for (let s = 0; s < 6; s++) svg += `<line x1="${x0}" x2="${x0 + mw}" y1="${y0 + s * gap}" y2="${y0 + s * gap}" stroke="#b9a48f" stroke-width="1"/>`;
+      svg += `<line x1="${x0 + mw}" x2="${x0 + mw}" y1="${y0}" y2="${y0 + 5 * gap}" stroke="#6d5547"/><text x="${x0 + 3}" y="${y0 - 8}" font-size="12" fill="#6d5547">${esc(m.number)}${m.repStart ? ' 𝄆' : ''}${m.repEnd ? ' 𝄇' : ''}</text>`;
+      for (const n of sc.notes.filter(n => n.measure === i)) {
+        if (!n.string) continue;
+        const x = x0 + 12 + (n.inMeasureQ / m.lenQ) * (mw - 24), y = y0 + (n.string - 1) * gap;
+        const r = res[n.id], col = r ? (r.status !== 'ok' ? COLORS[r.status] : r.rhythm ? COLORS.late : COLORS.ok) : '#111';
+        svg += `<rect x="${x - 7}" y="${y - 7}" width="14" height="14" fill="#fffdf7"/><text x="${x}" y="${y + 4.5}" font-size="13" font-weight="700" text-anchor="middle" fill="${col}">${n.fret}</text>`;
+      }
+    });
+    box.innerHTML = `<div class="tab">${svg}</svg></div>`;
+  },
+  /* ----- ascolto ----- */
+  playing: false,
+  async play() {
+    if (!this.score) return;
+    this.stopAll(); this.active();
+    const bpm = +$('bpm').value, spq = 60 / bpm, sr = 44100;
+    const played = C.expand(this.score, $('ritornelli').checked, this.range());
+    const beatQ = this.score.beatType === 8 && this.score.beats % 3 === 0 ? 1.5 : 4 / this.score.beatType;
+    const pre = $('clickOn').checked ? Math.round((this.score.beats * 4 / this.score.beatType) / beatQ) * beatQ * spq : 0.3;
+    const ev = C.toEvents(played, bpm).map(e => ({ ...e, t: e.t + pre }));
+    const total = pre + played.totalQ * spq;
+    const out = C.renderNotes(ev, sr, total);
+    if ($('clickOn').checked) for (let q = -pre / spq, i = 0; q < played.totalQ - 1e-6; q += beatQ, i++) C.click(out, sr, pre + q * spq, Math.abs(((q + 1e3 * this.score.beats) % (this.score.beats * 4 / this.score.beatType))) < 1e-6);
+    this.playing = true; $('play').textContent = '❚❚ Pausa';
+    Audio.play(out, sr, () => { this.playing = false; $('play').textContent = '▶ Ascolta'; this.cursorHide(); if ($('loop').checked) this.play(); });
+    this.cursorRun(played, pre, spq);
+  },
+  stopAll() { this.playing = false; Audio.stop(); $('play').textContent = '▶ Ascolta'; this.cursorHide(); if (this.raf) cancelAnimationFrame(this.raf); },
+  cursorHide() { try { this.osmd && this.osmd.cursor.hide(); } catch {} },
+  cursorRun(played, pre, spq) {
+    const o = this.osmd; if (!o) return;
+    try {
+      const cur = o.cursor; cur.show(); cur.reset();
+      // fermate del cursore, collegate all'ordine di esecuzione (ritornelli compresi)
+      const stops = []; let k = 0, guard = 0;
+      while (!cur.Iterator.EndReached && guard++ < 20000) {
+        const mi = cur.Iterator.CurrentMeasureIndex, ts = cur.Iterator.currentTimeStamp.RealValue * 4;
+        const inM = ts - this.score.measures[mi].startQ;
+        while (k < played.measures.length && played.measures[k].measure !== mi) k++;
+        stops.push(k < played.measures.length ? played.measures[k].startQ + Math.max(0, inM) : null);
+        cur.next();
+        if (!cur.Iterator.EndReached && cur.Iterator.CurrentMeasureIndex < mi && k < played.measures.length) k++;
+      }
+      cur.reset(); let pos = 0;
+      while (pos < stops.length && stops[pos] == null) { cur.next(); pos++; }
+      const step = () => {
+        if (!this.playing) return;
+        const q = (Audio.now() - pre) / spq;
+        while (pos + 1 < stops.length && (stops[pos + 1] == null || stops[pos + 1] <= q)) { cur.next(); pos++; }
+        this.raf = requestAnimationFrame(step);
+      };
+      this.raf = requestAnimationFrame(step);
+    } catch (e) { console.warn('cursore', e); }
+  },
+  /* ----- registrazione ----- */
+  async record() {
+    if (this.rec) { this.rec.stop(); return; }
+    this.stopAll(); this.active();
+    let stream;
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('no');
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    } catch {
+      avviso(inClaude() ? 'Qui dentro claude.ai il microfono è bloccato: non ho registrato niente. Segui i 3 passi qui sopra col registratore del telefono.' : 'Microfono non disponibile: controlla il permesso del browser, oppure carica una registrazione.');
+      $('recLive').classList.add('hide'); $('recSteps').classList.remove('hide'); logProblema('microfono negato'); return;
+    }
+    const ctx = Audio.get();
+    if ($('countIn').checked) {
+      const bpm = +$('bpm').value, spq = 60 / bpm, sr = 44100, out = new Float32Array(Math.ceil(spq * 4 * sr) + 2000);
+      for (let i = 0; i < 4; i++) C.click(out, sr, i * spq, i === 0);
+      Audio.play(out, sr); $('recTime').textContent = 'pronti…'; await wait(spq * 4 * 1000 - 60);
+    }
+    const an = ctx.createAnalyser(); an.fftSize = 1024; const srcN = ctx.createMediaStreamSource(stream); srcN.connect(an);
+    const buf = new Float32Array(an.fftSize);
+    const chunks = []; const mr = new MediaRecorder(stream); this.rec = mr;
+    mr.ondataavailable = e => e.data.size && chunks.push(e.data);
+    const t0 = Date.now();
+    $('recCard').classList.add('recording'); $('recBtn').innerHTML = '<span class="dot"></span> Stop';
+    const meter = () => { if (this.rec !== mr) return; an.getFloatTimeDomainData(buf); let p = 0; for (const v of buf) p = Math.max(p, Math.abs(v)); $('lvl').style.width = Math.min(100, p * 140) + '%'; const s = Math.round((Date.now() - t0) / 1000); $('recTime').textContent = `${Math.floor(s / 60)}:${pad(s % 60)}`; this.active(); requestAnimationFrame(meter); };
+    meter();
+    mr.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop()); srcN.disconnect(); this.rec = null;
+      $('recCard').classList.remove('recording'); $('recBtn').innerHTML = '<span class="dot"></span> Registra'; $('lvl').style.width = '0';
+      const blob = new Blob(chunks, { type: mr.mimeType || 'audio/webm' });
+      this.analyzeBlob(blob);
+    };
+    mr.start(250);
+  },
+  async analyzeBlob(blob) {
+    if (!this.score) return;
+    this.recBlob = blob; this.active();
+    const prog = $('anProg'); prog.classList.remove('hide'); const bar = prog.firstElementChild; bar.style.width = '10%';
+    $('recHint').textContent = 'Ascolto la registrazione…'; avvisoOff();
+    const nome = blob.name || 'registrazione', kb = Math.round((blob.size || 0) / 1024);
+    try {
+      if (!blob.size) throw new Error('il file è vuoto (0 KB)');
+      const ctx = Audio.get();
+      let ab;
+      try { ab = await ctx.decodeAudioData(await blob.arrayBuffer()); }
+      catch { throw new Error(`non riesco a leggere "${nome}" (${kb} KB, tipo ${blob.type || 'sconosciuto'}). Prova a salvare la registrazione in m4a, mp3 o wav`); }
+      avviso(`Ricevuto "${nome}": ${Math.round(ab.duration)} secondi. Analizzo…`, true);
+      if (ab.duration > 420) throw new Error('Registrazione troppo lunga: massimo 7 minuti. Scegli un tratto di battute.');
+      const mono = new Float32Array(ab.length);
+      for (let c = 0; c < ab.numberOfChannels; c++) { const d = ab.getChannelData(c); for (let i = 0; i < d.length; i++) mono[i] += d[i] / ab.numberOfChannels; }
+      let peak = 0; for (let i = 0; i < mono.length; i += 7) peak = Math.max(peak, Math.abs(mono[i]));
+      if (ab.duration < 2) throw new Error(`la registrazione dura solo ${ab.duration.toFixed(1)} secondi`);
+      if (peak < 0.003) throw new Error('la registrazione è muta: il microfono non ha preso il suono');
+      bar.style.width = '35%';
+      const opts = { repeats: $('ritornelli').checked, range: this.range(), bpm: null };
+      const res = await runAnalysis(this.score, mono, ab.sampleRate, opts, p => bar.style.width = p + '%');
+      bar.style.width = '100%';
+      this.result = res; this.result.secondi = Math.round(ab.duration);
+      if (this.osmd) this.colorOsmd(); else this.drawTab();
+      this.showResult(res, true);
+      await this.saveResult(res);
+      $('recHint').textContent = '';
+      avviso(`Fatto: ${pct(res.summary.acc)} di note giuste. Risultati qui sotto.`, true);
+      $('risultati').scrollIntoView({ behavior: 'smooth' });
+    } catch (err) { $('recHint').textContent = ''; avviso('Non ho potuto analizzare: ' + (err.message || err)); logProblema('analisi', `${nome} ${kb}KB ${blob.type}: ${err.message || err}`); }
+    setTimeout(() => prog.classList.add('hide'), 600);
+  },
+  showResult(res, fresh) {
+    const s = res.summary, target = this.item.bpmObiettivo;
+    $('risultati').classList.remove('hide');
+    $('rTitolo').textContent = fresh ? 'Com\'è andata' : 'L\'ultima prova';
+    $('rKpi').innerHTML = [
+      [pct(s.acc), `note giuste (${s.ok} su ${s.total})`],
+      [pct(s.rhythm), 'note a tempo'],
+      [s.bpm ? s.bpm + ' bpm' : '–', target ? `velocità (obiettivo ${target})` : 'velocità'],
+      [pct(s.steadiness), 'regolarità del tempo']
+    ].map(([v, l]) => `<div class="kpi"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('');
+    const ms = res.measures;
+    $('mstrip').innerHTML = ms.map((m, i) => { const col = m.acc >= .9 && !m.rhythmOff ? COLORS.ok : m.acc >= .7 ? COLORS.debole : COLORS.sbagliata; const num = this.score.measures[m.measure].number; return `<button style="background:${col}" data-m="${m.measure}" title="battuta ${esc(num)}: ${pct(m.acc)}">${esc(num)}</button>`; }).join('');
+    $('mstrip').querySelectorAll('button').forEach(b => b.onclick = () => { const m = +b.dataset.m; $('da').value = m + 1; $('a').value = Math.min(this.score.measures.length, m + 2); $('bpm').value = Math.max(30, Math.round((s.bpm || +$('bpm').value) * 0.8)); $('bpmLab').textContent = $('bpm').value; toast(`Battute ${m + 1}–${Math.min(this.score.measures.length, m + 2)} a ${$('bpm').value} bpm: ascolta e poi registra.`); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+    $('issues').innerHTML = issues(res, this.score).map(t => `<li>${esc(t)}</li>`).join('') || '<li>Nessun errore trovato: alza la velocità di 4 bpm.</li>';
+    $('ascoltaMe').classList.toggle('hide', !this.recBlob); $('consiglio').classList.toggle('hide', !inClaude());
+  },
+  showStored(r) { this.result = r; if (this.osmd) this.colorOsmd(); else this.drawTab(); this.showResult(r, false); },
+  async saveResult(res) {
+    const today = dayStr(), s = res.summary, it = this.item;
+    const per = {}; for (const m of res.measures) per[m.measure] = Math.min(per[m.measure] == null ? 1 : per[m.measure], m.acc);
+    const old = brano(this.id) || {};
+    const battute = { ...(this.range() ? old.battute || {} : {}), ...per };
+    const reached = s.acc >= .9 && s.bpm && s.bpm >= (it.bpmObiettivo || 0) * 0.9 && !this.range();
+    let intervallo = old.intervallo || 1;
+    intervallo = reached ? Math.min(21, intervallo * 2) : s.acc < .75 ? 1 : intervallo;
+    const doc = { ...old, titolo: it.titolo, autore: it.autore || '', categoria: old.categoria || (this.id.startsWith('es-') ? 'esercizio' : 'repertorio'), stato: old.stato === 'da iniziare' || !old.stato ? 'in studio' : old.stato,
+      bpmObiettivo: it.bpmObiettivo, ultima: today, acc: +s.acc.toFixed(3), bpm: s.bpm || +$('bpm').value, battute, intervallo, prossimo: addDays(today, intervallo), riusciteDiFila: reached ? (old.riusciteDiFila || 0) + 1 : 0,
+      ultimoRisultato: { summary: s, measures: res.measures, notes: res.notes.filter(n => n.status !== 'ok' || n.rhythm).map(n => ({ ref: n.ref, k: n.k, measure: n.measure, midi: n.midi, status: n.status, wrong: n.wrong, rhythm: n.rhythm || null, dev: n.dev })) } };
+    delete doc.id;
+    if (JSON.stringify(doc).length > 200000) doc.ultimoRisultato.notes = doc.ultimoRisultato.notes.slice(0, 300);
+    await Store.set('brani/' + this.id, doc);
+    const i = S.brani.findIndex(b => b.id === this.id); if (i >= 0) S.brani[i] = { id: this.id, ...doc }; else S.brani.push({ id: this.id, ...doc });
+    this.item = { ...this.item, ...doc };
+    const mk = monthKey(today), month = await Store.get('sessioni/' + mk) || { voci: [], minuti: {} };
+    const r = this.range();
+    month.voci.push({ quando: new Date().toISOString().slice(0, 19), giorno: today, brano: this.id, titolo: it.titolo, battute: r ? `${r[0] + 1}-${r[1] + 1}` : 'tutto', acc: +s.acc.toFixed(3), ritmo: s.rhythm == null ? null : +s.rhythm.toFixed(3), bpm: s.bpm, regolarita: s.steadiness == null ? null : +s.steadiness.toFixed(3), secondi: res.secondi || s.seconds, deboli: res.measures.filter(m => m.acc < .8).map(m => m.measure + 1).slice(0, 12) });
+    month.voci = month.voci.map(v => ({ ...v, quando: v.quando.length > 16 ? v.quando : v.quando }));
+    month.voci[month.voci.length - 1].quando = localStamp();
+    await Store.set('sessioni/' + mk, month); S.sess[mk] = month;
+    if (reached && (doc.riusciteDiFila || 0) >= 2 && doc.categoria === 'metodo') toast('Due prove pulite a velocità: puoi segnarlo come imparato in "Modifica".', 6000);
+  },
+  /* ----- tempo di studio ----- */
+  active() { this.lastActive = Date.now(); },
+  tick() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = setInterval(() => {
+      if (document.visibilityState === 'visible' && (this.playing || this.rec || Date.now() - this.lastActive < 120000)) this.practiceSec += 5;
+      if (this.practiceSec - this.practiceSaved >= 120) this.savePractice();
+    }, 5000);
+  },
+  async savePractice() {
+    const add = this.practiceSec - this.practiceSaved; if (add < 30) return;
+    this.practiceSaved = this.practiceSec;
+    const today = dayStr(), mk = monthKey(today);
+    try { const m = (await Store.get('sessioni/' + mk)) || { voci: [], minuti: {} }; m.minuti = m.minuti || {}; m.minuti[today] = +(((m.minuti[today] || 0) + add / 60).toFixed(1)); await Store.set('sessioni/' + mk, m); S.sess[mk] = m; } catch {}
+  }
+};
+function avviso(msg, ok) { const a = $('avviso'); a.textContent = msg; a.className = 'avviso' + (ok ? ' ok' : ''); if (!ok) a.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+function avvisoOff() { $('avviso').className = 'avviso hide'; }
+async function logProblema(cosa, dettagli) {
+  try { const mk = monthKey(), m = (await Store.get('sessioni/' + mk)) || { voci: [], minuti: {} }; m.problemi = (m.problemi || []).slice(-19); m.problemi.push({ quando: localStamp(), brano: Studio.id, cosa, dettagli: String(dettagli || '').slice(0, 300), ua: navigator.userAgent.slice(0, 120) }); await Store.set('sessioni/' + mk, m); S.sess[mk] = m; } catch {}
+}
+function localStamp() { const d = new Date(); return `${dayStr(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`; }
+function inClaude() { return !!(window.claude && window.claude.use); }
+
+/* frasi semplici dagli errori */
+function issues(res, sc) {
+  const out = [], byM = {};
+  for (const n of res.notes) if (n.status !== 'ok' || n.rhythm) (byM[n.k + ':' + n.measure] = byM[n.k + ':' + n.measure] || []).push(n);
+  const keys = Object.keys(byM).sort((a, b) => +a.split(':')[0] - +b.split(':')[0]);
+  for (const k of keys.slice(0, 8)) {
+    const ns = byM[k], num = sc.measures[ns[0].measure].number, parts = [];
+    const wrong = ns.filter(n => n.status === 'sbagliata'), miss = ns.filter(n => n.status === 'manca'), weak = ns.filter(n => n.status === 'debole'), late = ns.filter(n => n.status === 'ok' && n.rhythm);
+    if (wrong.length) parts.push(wrong.map(n => `${C.noteName(n.wrong)} invece di ${C.noteName(n.midi)}`).join(', '));
+    if (miss.length) parts.push(`non sento ${miss.map(n => C.noteName(n.midi)).join(', ')}`);
+    if (weak.length) parts.push(`${weak.map(n => C.noteName(n.midi)).join(', ')} poco ${weak.length > 1 ? 'udibili' : 'udibile'}`);
+    if (late.length) parts.push(`${late.length > 1 ? 'note' : 'nota'} ${late.map(n => C.noteName(n.midi)).join(', ')} ${late[0].rhythm}`);
+    out.push(`Battuta ${num}: ${parts.join('; ')}.`);
+  }
+  if (keys.length > 8) out.push(`…e altre ${keys.length - 8} battute con qualche imprecisione.`);
+  const s = res.summary;
+  if (s.steadiness != null && s.steadiness < 0.85) { const b = res.measures.filter(m => m.bpm); const lo = b.reduce((a, m) => !a || m.bpm < a.bpm ? m : a, null), hi = b.reduce((a, m) => !a || m.bpm > a.bpm ? m : a, null); if (lo && hi) out.push(`Il tempo cambia molto: ${hi.bpm} bpm alla battuta ${sc.measures[hi.measure].number}, ${lo.bpm} alla ${sc.measures[lo.measure].number}. Usa il metronomo.`); }
+  return out;
+}
+
+/* analisi nel worker (se possibile) */
+let worker = null;
+function runAnalysis(score, audio, sr, opts, onProg) {
+  return new Promise((res, rej) => {
+    let ticker = setInterval(() => { const w = parseFloat($('anProg').firstElementChild.style.width) || 35; onProg(Math.min(92, w + 3)); }, 400);
+    const done = (fn, v) => { clearInterval(ticker); fn(v); };
+    const local = () => setTimeout(() => { try { done(res, C.analyze(score, audio, sr, opts)); } catch (e) { done(rej, e); } }, 30);
+    try {
+      if (!worker) worker = new Worker('worker.js');
+      worker.onmessage = e => e.data.ok ? done(res, e.data.result) : done(rej, new Error(e.data.error));
+      worker.onerror = () => { worker = null; local(); };
+      worker.postMessage({ score, audio, sr, opts }, [audio.buffer]);
+    } catch { worker = null; local(); }
+  });
+}
+
+/* comandi dello studio */
+$('play').onclick = () => Studio.playing ? Studio.stopAll() : Studio.play();
+$('stop').onclick = () => Studio.stopAll();
+$('bpm').oninput = () => { $('bpmLab').textContent = $('bpm').value; };
+$('tutto').onclick = () => { if (!Studio.score) return; $('da').value = 1; $('a').value = Studio.score.measures.length; };
+$('vista').onclick = async () => { Studio.view = Studio.view === 'spartito' ? 'tab' : 'spartito'; await Studio.draw(); if (Studio.osmd && Studio.result) Studio.colorOsmd(); };
+$('recBtn').onclick = () => Studio.record();
+$('fileAudio').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) Studio.analyzeBlob(f); else avviso('Nessun file scelto.'); };
+$('ascoltaMe').onclick = async () => { if (!Studio.recBlob) return; try { const ab = await Audio.get().decodeAudioData(await Studio.recBlob.arrayBuffer()); const m = ab.getChannelData(0); Audio.play(new Float32Array(m), ab.sampleRate); } catch { toast('Non riesco a riprodurla'); } };
+$('modifica').onclick = () => {
+  const b = brano(Studio.id); if (!b) return;
+  $('eTitolo').value = b.titolo || ''; $('eAutore').value = b.autore || ''; $('eCat').value = b.categoria || 'repertorio'; $('eOrdine').value = b.ordine || ''; $('eStato').value = b.stato || 'da iniziare'; $('eBpm').value = b.bpmObiettivo || 72;
+  $('dlg').showModal();
+};
+$('dlg').addEventListener('close', async () => {
+  const v = $('dlg').returnValue, id = Studio.id, b = brano(id); if (!b) return;
+  if (v === 'ok') {
+    const doc = { ...b, titolo: $('eTitolo').value.trim() || b.titolo, autore: $('eAutore').value.trim(), categoria: $('eCat').value, ordine: +$('eOrdine').value || null, stato: $('eStato').value, bpmObiettivo: +$('eBpm').value || b.bpmObiettivo };
+    delete doc.id; await Store.set('brani/' + id, doc); Object.assign(b, doc); Studio.item = { ...Studio.item, ...doc };
+    $('sTitolo').textContent = b.titolo; toast('Salvato');
+  } else if (v === 'del') {
+    $('dlg').returnValue = '';
+    const conf = document.createElement('dialog'); conf.innerHTML = `<p>Elimino <b>${esc(b.titolo)}</b> e il suo spartito?</p><form method="dialog" class="row" style="justify-content:flex-end"><button class="btn" value="no">No</button><button class="btn main" value="si">Elimina</button></form>`;
+    document.body.append(conf); conf.showModal();
+    conf.addEventListener('close', async () => {
+      if (conf.returnValue === 'si') {
+        const meta = await Store.get('spartiti/' + id);
+        if (meta) for (let i = 0; i < meta.n; i++) await Store.del(`spartiti/${id}~${i}`);
+        await Store.del('spartiti/' + id); await Store.del('brani/' + id);
+        S.brani = S.brani.filter(x => x.id !== id); location.hash = '#brani'; toast('Eliminato');
+      }
+      conf.remove();
+    });
+  }
+});
+$('consiglio').onclick = async () => {
+  const out = $('consiglioTxt');
+  const sample = inClaude() ? await Promise.race([window.claude.use('sample').catch(() => null), wait(8000).then(() => null)]) : null;
+  if (!sample || !Studio.result) { out.textContent = 'Consiglio non disponibile qui.'; return; }
+  const r = Studio.result, s = r.summary;
+  const prompt = `Sei un insegnante di chitarra classica. Un allievo adulto, che ha studiato qualche anno e sta riprendendo, ha appena suonato "${Studio.item.titolo}"${Studio.item.autore ? ' di ' + Studio.item.autore : ''}. Un'analisi automatica (che può sbagliare) ha trovato:\n- note giuste ${pct(s.acc)} (${s.ok}/${s.total}), note a tempo ${pct(s.rhythm)}, velocità ${s.bpm || '?'} bpm (obiettivo ${Studio.item.bpmObiettivo || '?'}), regolarità ${pct(s.steadiness)}\n- dettagli: ${issues(r, Studio.score).join(' ')}\nScrivi in italiano, tono diretto e incoraggiante, massimo 120 parole: 1) la cosa più importante da sistemare, 2) un modo concreto per esercitarla oggi (battute, velocità, ripetizioni), 3) un dettaglio di tecnica utile per questi errori. Niente elenchi lunghi, niente introduzioni.`;
+  out.textContent = 'Ci penso…';
+  try { await sample(prompt, { onText: ({ text }) => { out.textContent = text; } }); }
+  catch (e) { out.textContent = e && e.code === 'rate_limited' ? 'Troppe richieste: riprova tra poco.' : 'Consiglio non disponibile adesso.'; }
+};
+
+/* ---------------- Diario ---------------- */
+function renderDiario() {
+  const all = allSessions(), today = dayStr();
+  const days = Array.from({ length: 7 }, (_, i) => addDays(today, i - 6));
+  const mins = days.map(minutesOn), mx = Math.max(10, ...mins);
+  $('week').innerHTML = days.map((d, i) => `<div><span>${Math.round(mins[i]) || ''}</span><i style="height:${Math.round(mins[i] / mx * 100)}%"></i><span>${GIORNI[parseDay(d).getDay()].slice(0, 3)}</span></div>`).join('');
+  const month = S.sess[monthKey(today)] || { voci: [], minuti: {} };
+  const monthMin = Object.values(month.minuti || {}).reduce((a, b) => a + b, 0);
+  const last10 = all.slice(0, 10), avg = last10.length ? last10.reduce((a, s) => a + s.acc, 0) / last10.length : null;
+  $('diarioKpi').innerHTML = [[Math.round(monthMin), `minuti a ${MESI[new Date().getMonth()]}`], [(month.voci || []).length, 'prove registrate nel mese'], [pct(avg), 'note giuste, media ultime 10'], [streak(), 'giorni di fila']]
+    .map(([v, l]) => `<div class="kpi"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('');
+  $('sessTab').tBodies[0].innerHTML = all.slice(0, 40).map(s => `<tr><td>${esc(s.quando.replace('T', ' '))}</td><td>${esc(s.titolo)}</td><td>${esc(s.battute)}</td><td>${pct(s.acc)}</td><td>${pct(s.ritmo)}</td><td>${s.bpm ? esc(s.bpm) + ' bpm' : '–'}</td></tr>`).join('');
+  $('diarioVuoto').textContent = all.length ? '' : 'Ancora nessuna prova: apri un brano o un esercizio, suona e registra. Il tempo passato nello studio si conta da solo.';
+}
+
+/* ---------------- Accordatore (solo dove il microfono è permesso) ---------------- */
+let tunerStop = null;
+$('tunerBtn').onclick = async () => {
+  if (tunerStop) { tunerStop(); return; }
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
+  catch { $('tunerNote').textContent = inClaude() ? 'Dentro claude.ai il microfono non è permesso: usa i suoni di riferimento qui sotto, oppure apri Corde fuori da claude.ai.' : 'Microfono non disponibile: controlla il permesso del browser.'; return; }
+  const ctx = Audio.get(), an = ctx.createAnalyser(); an.fftSize = 4096; const src = ctx.createMediaStreamSource(stream); src.connect(an);
+  const buf = new Float32Array(an.fftSize); let on = true;
+  $('tuner').classList.remove('hide'); $('tunerBtn').textContent = 'Ferma l\'accordatore';
+  tunerStop = () => { on = false; stream.getTracks().forEach(t => t.stop()); src.disconnect(); $('tuner').classList.add('hide'); $('tunerBtn').textContent = 'Accordatore col microfono'; tunerStop = null; };
+  const loop = () => {
+    if (!on) return;
+    an.getFloatTimeDomainData(buf);
+    const f = autoCorr(buf, ctx.sampleRate);
+    if (f) {
+      const m = 69 + 12 * Math.log2(f / 440), near = STRINGS.reduce((a, s) => Math.abs(s[2] - m) < Math.abs(a[2] - m) ? s : a);
+      const cents = Math.round((m - near[2]) * 100);
+      $('tNote').textContent = `${near[0]}ª ${near[1]} ${cents > 3 ? '↓ scendi' : cents < -3 ? '↑ sali' : '✓'}`;
+      $('tBar').style.width = Math.max(2, Math.min(100, 50 + cents)) + '%';
+      $('tBar').style.background = Math.abs(cents) <= 3 ? 'var(--ok)' : 'var(--brass)';
+      $('tCents').textContent = `${f.toFixed(1)} Hz · ${cents > 0 ? '+' : ''}${cents} centesimi`;
+    }
+    requestAnimationFrame(loop);
+  };
+  loop();
+};
+function autoCorr(b, sr) {
+  let rms = 0; for (const v of b) rms += v * v; rms = Math.sqrt(rms / b.length); if (rms < 0.01) return null;
+  const n = b.length, minL = Math.floor(sr / 1000), maxL = Math.floor(sr / 70);
+  let best = -1, bl = -1; const c = new Float32Array(maxL + 2);
+  for (let l = minL; l <= maxL + 1; l++) { let s = 0; for (let i = 0; i < n - l; i++) s += b[i] * b[i + l]; c[l] = s; }
+  for (let l = minL + 1; l <= maxL; l++) if (c[l] > c[l - 1] && c[l] >= c[l + 1] && c[l] > best) { best = c[l]; bl = l; }
+  if (bl < 0) return null;
+  const a = c[bl - 1], m = c[bl], z = c[bl + 1], sh = (a - z) / (2 * (a - 2 * m + z));
+  return sr / (bl + (isFinite(sh) ? sh : 0));
+}
+
+/* ---------------- Avvio ---------------- */
+function statusText() { return Store.mode === 'claude' ? 'Archivio: claude.ai' : 'Archivio: questo dispositivo'; }
+(async () => {
+  route();
+  await Store.init();
+  try { await loadAll(); setStatus(statusText()); }
+  catch (e) { setStatus('Archivio non raggiungibile'); S.loaded = true; }
+  if (!inClaude()) $('recHint').textContent = 'Appoggia il telefono vicino alla chitarra e tocca Registra.';
+  else { $('recLive').classList.add('hide'); $('recSteps').classList.remove('hide'); $('loadAudioLab').classList.add('main'); $('recHint').textContent = 'In claude.ai il microfono è bloccato, quindi si registra col telefono.'; }
+  route();
+  if ('serviceWorker' in navigator && !inClaude() && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+})();
+addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') Studio.savePractice(); });
+}

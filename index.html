@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Corde — chitarra classica</title>
+<meta name="claude:search" content="App di studio della chitarra classica: carichi uno spartito MusicXML o MIDI, lo ascolti suonato a qualsiasi velocità, poi suoni e l'app confronta la tua esecuzione con lo spartito nota per nota, colorando le note giuste, sbagliate o in ritardo. Ha un piano di studio del giorno, esercizi di tecnica, metronomo e un diario dei progressi. Simile a un maestro di chitarra digitale o a un'app tipo Yousician per il repertorio classico.">
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#2b1712">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+ --wood:#2b1712;--wood2:#4a2a1d;--brass:#d4a84b;--spruce:light-dark(#f5e9d0,#1c130f);--paper:light-dark(#fffaf0,#261a15);
+ --ink:light-dark(#24150f,#f3e6d0);--mute:light-dark(#6d5547,#b9a48f);--line:light-dark(#e3d2b1,#3d2b22);
+ --ok:#2f6fd6;--weak:#d89a00;--bad:#d23c2a;--late:#8b4fc9}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--spruce);color:var(--ink);font:16px/1.5 Figtree,system-ui,sans-serif;overflow-x:clip}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--brass);outline-offset:2px}
+header{background:var(--wood);color:#f6e8cc;padding:12px max(16px,4vw) 0}
+.top{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.brand{font-weight:800;font-size:26px;letter-spacing:-.01em;display:flex;align-items:center;gap:10px}
+.brand svg{width:34px;height:34px}
+.status{margin-left:auto;font-size:13px;color:#d8c4a2}
+nav{display:flex;gap:4px;margin-top:10px;overflow-x:auto}
+nav a{flex:none;color:#e9d7b6;text-decoration:none;padding:10px 14px;border-radius:10px 10px 0 0;font-weight:600;min-height:44px}
+nav a[aria-current=page]{background:var(--spruce);color:var(--ink)}
+main{max-width:1240px;margin:0 auto;padding:20px max(16px,4vw) 60px}
+h1{font-size:clamp(30px,5vw,46px);line-height:1.05;margin:4px 0 12px;font-weight:800;letter-spacing:-.02em}
+h2{font-size:22px;margin:28px 0 10px}
+h3{font-size:17px;margin:0 0 4px}
+p{margin:0 0 10px;max-width:70ch}
+.mute{color:var(--mute)}
+.small{font-size:14px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:8px 16px;border-radius:12px;border:1.5px solid var(--line);background:var(--paper);font-weight:600}
+.btn.main{background:var(--wood);border-color:var(--wood);color:#f6e8cc}
+.btn.brass{background:var(--brass);border-color:var(--brass);color:#2b1712}
+.btn:disabled{opacity:.5;cursor:default}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:16px}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr))}
+.view{display:none}.view.on{display:block}
+label.f{display:flex;flex-direction:column;gap:4px;font-size:14px;color:var(--mute)}
+input[type=number],input[type=text],select{min-height:44px;font-size:16px;padding:6px 10px;border-radius:10px;border:1.5px solid var(--line);background:var(--paper)}
+input[type=range]{width:100%;accent-color:var(--wood2)}
+.pill{display:inline-block;font-size:13px;padding:2px 10px;border-radius:99px;background:var(--line);color:var(--ink)}
+/* Oggi */
+.hero{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:24px;align-items:center}
+@media(max-width:760px){.hero{grid-template-columns:1fr}.hero .art{max-width:340px;margin:auto}}
+.steps{display:flex;flex-direction:column;gap:10px;margin:12px 0}
+.step{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:12px;align-items:center;background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:12px}
+.step .min{font-weight:800;font-size:20px;text-align:center;line-height:1}
+.step .min small{display:block;font-size:12px;font-weight:500;color:var(--mute)}
+.step.done{opacity:.6}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin:14px 0}
+.kpi{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:12px}
+.kpi b{display:block;font-size:30px;line-height:1.1;font-weight:800}
+.kpi span{font-size:13px;color:var(--mute)}
+/* Brani */
+.piece{display:flex;flex-direction:column;gap:8px}
+.bar{height:8px;border-radius:9px;background:var(--line);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--ok)}
+.drop{border:2px dashed var(--line);border-radius:16px;padding:18px;text-align:center}
+.drop.over{border-color:var(--brass);background:color-mix(in srgb,var(--brass) 12%,transparent)}
+/* Studio */
+.studiohead{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;justify-content:space-between}
+.tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px;margin:12px 0}
+.scorebox{background:#fffdf7;color:#111;border-radius:14px;border:1px solid var(--line);padding:6px;overflow-x:auto;min-height:200px;position:relative}
+.scorebox .msg{padding:30px;text-align:center;color:#6d5547}
+.tab svg{display:block}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:14px;margin:8px 0}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+.rec{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.meter{flex:1 1 160px;height:12px;border-radius:9px;background:var(--line);overflow:hidden}
+.meter i{display:block;height:100%;width:0;background:var(--bad);transition:width .08s}
+.dot{width:12px;height:12px;border-radius:50%;background:var(--bad);display:inline-block}
+@media(prefers-reduced-motion:no-preference){.recording .dot{animation:bl 1s infinite}}
+@keyframes bl{50%{opacity:.2}}
+.res{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.mstrip{display:flex;gap:3px;flex-wrap:wrap;margin:10px 0}
+.mstrip button{width:34px;height:44px;border-radius:8px;border:0;font-size:13px;font-weight:700;color:#fff}
+.issues{margin:6px 0 0;padding-left:20px}
+.issues li{margin:3px 0}
+.progress{height:6px;background:var(--line);border-radius:9px;overflow:hidden;margin-top:8px}
+.progress i{display:block;height:100%;width:0;background:var(--brass)}
+/* Diario */
+.week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;align-items:end;height:150px;margin:10px 0}
+.week div{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;font-size:13px;color:var(--mute)}
+.week i{display:block;width:100%;max-width:46px;background:var(--wood2);border-radius:6px 6px 0 0;min-height:2px}
+:root[data-theme=dark] .week i{background:var(--brass)}
+table{border-collapse:collapse;width:100%}
+td,th{text-align:left;padding:8px;border-bottom:1px solid var(--line);font-size:15px}
+.scroll{overflow-x:auto}
+dialog{border:0;border-radius:18px;padding:20px;background:var(--paper);color:var(--ink);max-width:min(520px,92vw)}
+dialog::backdrop{background:#0008}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--wood);color:#f6e8cc;padding:10px 18px;border-radius:12px;z-index:9;max-width:90vw}
+.avviso{margin-top:10px;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,var(--bad) 14%,var(--paper));border:1.5px solid var(--bad);font-size:15px}
+.avviso.ok{background:color-mix(in srgb,var(--ok) 12%,var(--paper));border-color:var(--ok)}
+.hide{display:none!important}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header>
+  <div class="top">
+    <div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18" fill="#4a2a1d"/><circle cx="20" cy="20" r="14" fill="none" stroke="#d4a84b" stroke-width="2.5" stroke-dasharray="3 2"/><circle cx="20" cy="20" r="10" fill="#120a07"/><g stroke="#e9d7b6" stroke-width=".9"><path d="M14 2v36M16.4 2v36M18.8 2v36M21.2 2v36M23.6 2v36M26 2v36"/></g></svg>Corde</div>
+    <span class="status" id="status">Avvio…</span>
+  </div>
+  <nav id="nav">
+    <a href="#oggi">Oggi</a><a href="#brani">Brani</a><a href="#esercizi">Esercizi</a><a href="#diario">Diario</a>
+  </nav>
+</header>
+<main>
+  <!-- OGGI -->
+  <section class="view" id="v-oggi">
+    <div class="hero">
+      <div>
+        <p class="mute" id="oggiData"></p>
+        <h1 id="oggiTitolo">Lo studio di oggi</h1>
+        <div class="row small">
+          <label class="f" style="flex-direction:row;align-items:center;gap:8px">Tempo a disposizione
+            <select id="durata"><option value="15">15 minuti</option><option value="30" selected>30 minuti</option><option value="45">45 minuti</option><option value="60">1 ora</option></select>
+          </label>
+        </div>
+        <div class="steps" id="steps"></div>
+      </div>
+      <div class="art" aria-hidden="true">
+        <svg viewBox="0 0 400 400" width="100%">
+          <defs><radialGradient id="g1" cx=".4" cy=".35"><stop offset="0" stop-color="#f7e3b8"/><stop offset="1" stop-color="#d8b47a"/></radialGradient></defs>
+          <rect x="0" y="0" width="400" height="400" rx="28" fill="url(#g1)"/>
+          <circle cx="200" cy="200" r="150" fill="none" stroke="#4a2a1d" stroke-width="16"/>
+          <circle cx="200" cy="200" r="132" fill="none" stroke="#2f6fd6" stroke-width="5" stroke-dasharray="6 5" opacity=".75"/>
+          <circle cx="200" cy="200" r="124" fill="none" stroke="#c8902e" stroke-width="7" stroke-dasharray="2 3"/>
+          <circle cx="200" cy="200" r="114" fill="none" stroke="#4a2a1d" stroke-width="5"/>
+          <circle cx="200" cy="200" r="106" fill="#140b08"/>
+          <ellipse cx="200" cy="238" rx="80" ry="40" fill="#24140e"/>
+          <g stroke="#f1e2c4" stroke-linecap="round">
+            <path d="M150 0V400" stroke-width="4.2"/><path d="M170 0V400" stroke-width="3.6"/><path d="M190 0V400" stroke-width="3"/>
+            <path d="M210 0V400" stroke-width="2"/><path d="M230 0V400" stroke-width="1.6"/><path d="M250 0V400" stroke-width="1.2"/>
+          </g>
+          <g stroke="#8a6a4c" stroke-width="1" opacity=".5"><path d="M150 0V400M170 0V400M190 0V400" stroke-dasharray="1 3"/></g>
+          <text x="22" y="378" font-family="Figtree,sans-serif" font-size="15" fill="#4a2a1d" id="artNote"></text>
+        </svg>
+      </div>
+    </div>
+    <div class="kpis" id="oggiKpi"></div>
+    <p class="small mute" id="oggiNota"></p>
+  </section>
+
+  <!-- BRANI -->
+  <section class="view" id="v-brani">
+    <h1>Brani</h1>
+    <h2 style="margin-top:4px">Pronti da suonare</h2>
+    <p class="mute small">Pubblico dominio, arrangiamenti semplici in prima posizione, con spartito e tablatura.</p>
+    <div class="grid" id="listaPronti"></div>
+    <h2>I tuoi spartiti</h2>
+    <p class="mute">Metodo (Carulli, Aguado…) e repertorio. Carica spartiti in MusicXML (.musicxml, .xml, .mxl) o MIDI (.mid). Un PDF va prima convertito: vedi sotto.</p>
+    <div class="drop" id="drop">
+      <p><b>Trascina qui uno spartito</b> o</p>
+      <label class="btn main" for="fileScore">Scegli un file</label>
+      <input type="file" id="fileScore" accept=".xml,.musicxml,.mxl,.mid,.midi,application/vnd.recordare.musicxml+xml,audio/midi" multiple hidden>
+      <p class="small mute" style="margin:10px auto 0">Hai solo il PDF? Mandalo a Claude nella chat, oppure aprilo in MuseScore (gratis) ed esporta in MusicXML.</p>
+    </div>
+    <div class="row" style="margin-top:16px">
+      <label class="f">Mostra<select id="filtro"><option value="tutti">Tutti</option><option value="metodo">Metodo</option><option value="repertorio">Repertorio</option></select></label>
+    </div>
+    <div class="grid" id="listaBrani" style="margin-top:14px"></div>
+  </section>
+
+  <!-- ESERCIZI -->
+  <section class="view" id="v-esercizi">
+    <h1>Tecnica</h1>
+    <p class="mute">Esercizi generati qui, con la diteggiatura. Si suonano e si controllano come i brani.</p>
+    <div class="grid" id="listaEs"></div>
+    <h2>Accordatura</h2>
+    <div class="card">
+      <p class="small mute" id="tunerNote">Tocca una corda per sentirla. Se il microfono è disponibile, l'accordatore ti dice anche se sei calante o crescente.</p>
+      <div class="row" id="corde"></div>
+      <div id="tuner" class="hide" style="margin-top:12px">
+        <div style="font-size:40px;font-weight:800" id="tNote">–</div>
+        <div class="bar" style="height:14px;position:relative"><i id="tBar" style="width:50%;background:var(--brass)"></i></div>
+        <p class="small mute" id="tCents"></p>
+      </div>
+      <div class="row" style="margin-top:10px"><button class="btn" id="tunerBtn">Accordatore col microfono</button></div>
+    </div>
+  </section>
+
+  <!-- DIARIO -->
+  <section class="view" id="v-diario">
+    <h1 id="diarioTitolo">Diario</h1>
+    <div class="kpis" id="diarioKpi"></div>
+    <h2>Ultimi 7 giorni, minuti di studio</h2>
+    <div class="week" id="week"></div>
+    <h2>Sessioni</h2>
+    <div class="scroll"><table class="stack" id="sessTab"><thead><tr><th>Quando</th><th>Brano</th><th>Battute</th><th>Note giuste</th><th>Ritmo</th><th>Tempo</th></tr></thead><tbody></tbody></table></div>
+    <p class="small mute" id="diarioVuoto"></p>
+  </section>
+
+  <!-- STUDIO -->
+  <section class="view" id="v-studio">
+    <div class="studiohead">
+      <div>
+        <a href="#brani" class="small mute" id="back">← Brani</a>
+        <h1 id="sTitolo">Brano</h1>
+        <p class="mute" id="sSotto"></p>
+      </div>
+      <div class="row">
+        <button class="btn" id="vista">Tablatura</button>
+        <button class="btn" id="modifica">Modifica</button>
+      </div>
+    </div>
+    <div class="tools">
+      <div class="card">
+        <h3>Ascolta</h3>
+        <div class="row"><button class="btn main" id="play">▶ Ascolta</button><button class="btn" id="stop">■</button></div>
+        <label class="f" style="margin-top:8px"><span>Velocità: <b id="bpmLab">60</b> bpm</span><input type="range" id="bpm" min="30" max="180" value="60"></label>
+        <label class="row small"><input type="checkbox" id="clickOn" checked> metronomo</label>
+      </div>
+      <div class="card">
+        <h3>Battute</h3>
+        <div class="row"><label class="f">da<input type="number" id="da" min="1" value="1" style="width:84px"></label><label class="f">a<input type="number" id="a" min="1" value="1" style="width:84px"></label><button class="btn" id="tutto">Tutto</button></div>
+        <label class="row small" style="margin-top:6px"><input type="checkbox" id="ritornelli" checked> con i ritornelli</label>
+        <label class="row small"><input type="checkbox" id="loop"> ripeti in loop</label>
+      </div>
+      <div class="card" id="recCard">
+        <h3>Suona e controlla</h3>
+        <div class="rec" id="recLive">
+          <button class="btn brass" id="recBtn"><span class="dot"></span> Registra</button>
+          <div class="meter"><i id="lvl"></i></div><span id="recTime" class="small mute"></span>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <label class="btn" for="fileAudio" id="loadAudioLab">Carica una registrazione</label>
+          <input type="file" id="fileAudio" accept="audio/*,video/*" hidden>
+        </div>
+        <label class="row small"><input type="checkbox" id="countIn" checked> 4 colpi prima di partire</label>
+        <ol class="small hide" id="recSteps" style="margin:10px 0 0;padding-left:20px">
+          <li>Apri il <b>registratore</b> del telefono e appoggialo vicino alla chitarra.</li>
+          <li>Avvia, suona il brano, ferma.</li>
+          <li>Torna qui e tocca <b>Carica una registrazione</b>: scegli il file appena fatto.</li>
+        </ol>
+        <p class="small mute" id="recHint"></p>
+        <div class="avviso hide" id="avviso"></div>
+        <div class="progress hide" id="anProg"><i></i></div>
+      </div>
+    </div>
+    <div class="legend" id="legend"><span><i style="background:var(--ok)"></i>giusta</span><span><i style="background:var(--weak)"></i>debole</span><span><i style="background:var(--bad)"></i>sbagliata o mancante</span><span><i style="background:var(--late)"></i>fuori tempo</span></div>
+    <div class="scorebox" id="score"><div class="msg">Caricamento dello spartito…</div></div>
+    <div id="risultati" class="hide">
+      <h2 id="rTitolo">Com'è andata</h2>
+      <div class="res" id="rKpi"></div>
+      <h3 style="margin-top:14px">Battuta per battuta <span class="small mute">(tocca per ripeterla)</span></h3>
+      <div class="mstrip" id="mstrip"></div>
+      <div class="card"><h3>Da sistemare</h3><ul class="issues" id="issues"></ul>
+        <div class="row" style="margin-top:10px"><button class="btn" id="ascoltaMe">Riascolta la registrazione</button><button class="btn" id="consiglio">Chiedi a Claude un consiglio</button></div>
+        <p id="consiglioTxt" style="margin-top:10px;white-space:pre-wrap"></p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<dialog id="dlg">
+  <form id="dlgForm" method="dialog">
+    <h3>Dati del brano</h3>
+    <div style="display:grid;gap:10px;margin:12px 0">
+      <label class="f">Titolo<input type="text" id="eTitolo"></label>
+      <label class="f">Autore<input type="text" id="eAutore"></label>
+      <label class="f">Tipo<select id="eCat"><option value="metodo">Metodo</option><option value="repertorio">Repertorio</option></select></label>
+      <label class="f">Ordine nel metodo (lezione n.)<input type="number" id="eOrdine" min="0"></label>
+      <label class="f">Stato<select id="eStato"><option value="da iniziare">Da iniziare</option><option value="in studio">In studio</option><option value="imparato">Imparato</option></select></label>
+      <label class="f">Velocità obiettivo (bpm)<input type="number" id="eBpm" min="30" max="220"></label>
+    </div>
+    <div class="row" style="justify-content:space-between">
+      <button class="btn" value="del" id="eDel" type="submit" formnovalidate>Elimina</button>
+      <span class="row"><button class="btn" value="no">Annulla</button><button class="btn main" value="ok">Salva</button></span>
+    </div>
+  </form>
+</dialog>
+
+<script src="core.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/opensheetmusicdisplay@2.3.1/build/opensheetmusicdisplay.min.js"></script>
+<script src="app.js"></script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
