@@ -333,7 +333,7 @@ const Studio = {
     if (p.range) { $('da').value = p.range[0] + 1; $('a').value = Math.min(this.score.measures.length, p.range[1] + 1); }
     if (p.bpm) { $('bpm').value = p.bpm; $('bpmLab').textContent = p.bpm; }
   },
-  leave() { Live.stop(true); this.stopAll(); this.savePractice(); this.id = null; this.score = null; if (this.timer) clearInterval(this.timer); this.timer = null; },
+  leave() { Drill.stopAll(); Live.stop(true); this.stopAll(); this.savePractice(); this.id = null; this.score = null; if (this.timer) clearInterval(this.timer); this.timer = null; },
   range() { const n = this.score.measures.length; let a = Math.max(1, Math.min(n, +$('da').value || 1)), b = Math.max(a, Math.min(n, +$('a').value || n)); return (a === 1 && b === n) ? null : [a - 1, b - 1]; },
   async draw() {
     const box = $('score');
@@ -557,6 +557,7 @@ const Studio = {
     $('mstrip').innerHTML = ms.map((m, i) => { const col = m.acc >= .9 && !m.rhythmOff ? COLORS.ok : m.acc >= .7 ? COLORS.debole : COLORS.sbagliata; const num = this.score.measures[m.measure].number; return `<button style="background:${col}" data-m="${m.measure}" title="battuta ${esc(num)}: ${pct(m.acc)}">${esc(num)}</button>`; }).join('');
     $('mstrip').querySelectorAll('button').forEach(b => b.onclick = () => { const m = +b.dataset.m; $('da').value = m + 1; $('a').value = Math.min(this.score.measures.length, m + 2); $('bpm').value = Math.max(30, Math.round((s.bpm || +$('bpm').value) * 0.8)); $('bpmLab').textContent = $('bpm').value; toast(`Battute ${m + 1}–${Math.min(this.score.measures.length, m + 2)} a ${$('bpm').value} bpm: ascolta e poi registra.`); window.scrollTo({ top: 0, behavior: 'smooth' }); });
     $('issues').innerHTML = issues(res, this.score).map(t => `<li>${esc(t)}</li>`).join('') || '<li>Nessun errore trovato: alza la velocità di 4 bpm.</li>';
+    $('drillBtn').classList.toggle('hide', inClaude() || !ms.some(m => m.notes && (m.acc < 0.9 || m.rhythmOff)));
     $('ascoltaMe').classList.toggle('hide', !this.recBlob); $('consiglio').classList.toggle('hide', !inClaude());
   },
   showStored(r) { this.result = r; if (this.osmd) this.colorOsmd(); else this.drawTab(); this.showResult(r, false); },
@@ -612,6 +613,28 @@ function inClaude() { return !!(window.claude && window.claude.use); }
 /* sensibilità del dal vivo: lev = dB sopra il rumore per un attacco, snr = dB della nota attesa sul rumore, rise = dB di crescita nella sua banda */
 const SENS = { bassa: { lev: 18, snr: 22, rise: 5 }, media: { lev: 13, snr: 16, rise: 3 }, alta: { lev: 9, snr: 11, rise: 2 } };
 try { const v = localStorage.getItem('corde-sens'); if (v && SENS[v]) $('liveSens').value = v; } catch {}
+/* taratura: profilo della chitarra di Danilo col suo telefono (corde a vuoto) */
+const OPEN = { 6: 40, 5: 45, 4: 50, 3: 55, 2: 59, 1: 64 };
+const SENS_OFF = { bassa: 5, media: 0, alta: -5 };
+const Tara = {
+  get() { try { return JSON.parse(localStorage.getItem('corde-tara') || 'null'); } catch { return null; } },
+  set(v) { try { localStorage.setItem('corde-tara', JSON.stringify(v)); } catch {} },
+  // corda più probabile per una nota senza diteggiatura: la più acuta che la contiene entro il V tasto
+  stringOf(n) { if (n.string >= 1 && n.string <= 6) return n.string; for (let st = 1; st <= 6; st++) if (n.midi >= OPEN[st] && n.midi - OPEN[st] <= 5) return st; return n.midi < 45 ? 6 : 1; },
+  // soglie per una nota: dB della banda sul rumore richiesti, armoniche da guardare
+  forNote(n, sensName) {
+    const t = this.get(), base = SENS[sensName] || SENS.media;
+    if (!t) return { snr: base.snr, harm: [1, 2, 3, 4] };
+    const c = t.corde[this.stringOf(n)]; if (!c) return { snr: base.snr, harm: [1, 2, 3, 4] };
+    const best = Math.max(...c.snrH);
+    const harm = c.snrH.map((v, i) => [v, i + 1]).filter(([v]) => v >= Math.min(12, best - 6)).map(([, h]) => h);
+    return { snr: Math.max(8, Math.min(26, best - 22 + SENS_OFF[sensName])), harm: harm.length ? harm : [1, 2, 3] };
+  },
+  onsetLev(sensName) {
+    const t = this.get(); if (!t) return (SENS[sensName] || SENS.media).lev;
+    const lows = Object.values(t.corde).map(c => c.lev); return Math.max(6, Math.min(22, Math.min(...lows) - 14 + SENS_OFF[sensName]));
+  }
+};
 const Live = {
   on: false,
   async start() {
@@ -625,19 +648,20 @@ const Live = {
     const anS = ctx.createAnalyser(); anS.fftSize = 1024; anS.smoothingTimeConstant = 0;
     const anL = ctx.createAnalyser(); anL.fftSize = 8192; anL.smoothingTimeConstant = 0;
     src.connect(anS); src.connect(anL);
-    const played = C.expand(st.score, $('ritornelli').checked, st.range());
+    const tara = this.wantTara; this.wantTara = false;
+    const played = tara ? { notes: [6, 5, 4, 3, 2, 1].map((c, i) => ({ midi: OPEN[c], string: c, fret: 0, startQ: i, measure: -1, inMeasureQ: i, durQ: 1 })) } : C.expand(st.score, $('ritornelli').checked, st.range());
     const groups = [];
     played.notes.forEach(n => { const g = groups[groups.length - 1]; if (g && Math.abs(g.q - n.startQ) < 1e-6) g.notes.push(n); else groups.push({ q: n.startQ, notes: [n], tries: 0, done: false }); });
     // pulisci i colori di prima
     st.result = null; if (st.osmd) { st.colorOsmd(false); st.osmd.render(); } else st.drawTab();
     const els = st.noteEls();
-    let stops = null; if (st.osmd) { try { stops = st.cursorStops(played); st.osmd.cursor.show(); } catch { stops = null; } }
-    Object.assign(this, { on: true, stream, src, anS, anL, sr, played, groups, els, stops, pos: 0, cpos: 0, mode: $('liveMode').value, bpm: +$('bpm').value,
+    let stops = null; if (st.osmd && !tara) { try { stops = st.cursorStops(played); st.osmd.cursor.show(); } catch { stops = null; } }
+    Object.assign(this, { on: true, stream, src, anS, anL, sr, played, groups, els, stops, pos: 0, cpos: 0, mode: tara ? 'tara' : $('liveMode').value, taraRes: {}, bpm: +$('bpm').value,
       fS: new Float32Array(anS.frequencyBinCount), fL: new Float32Array(anL.frequencyBinCount), prevS: null, flux: [], ring: [], pending: [], lastOn: 0, results: [], t0: 0,
-      sens: SENS[$('liveSens').value] || SENS.media, cal: [], calUntil: ctx.currentTime + 1.2, nfS: null, nfL: null, nfLev: -100, levHist: [] });
+      sensName: tara ? 'alta' : $('liveSens').value, sens: { ...(SENS[tara ? 'alta' : $('liveSens').value] || SENS.media), lev: tara ? SENS.alta.lev : Tara.onsetLev($('liveSens').value) }, cal: [], calUntil: ctx.currentTime + 1.2, nfS: null, nfL: null, nfLev: -100, levHist: [] });
     try { localStorage.setItem('corde-sens', $('liveSens').value); } catch {}
     $('livePanel').classList.remove('hide'); $('liveBtn').textContent = 'In ascolto…'; $('liveBtn').disabled = true;
-    $('liveSkip').classList.toggle('hide', this.mode !== 'aspetta');
+    $('liveSkip').classList.toggle('hide', this.mode === 'tempo');
     $('livePanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
     this.cursorTo(0);
     if (this.mode === 'tempo') {
@@ -654,7 +678,9 @@ const Live = {
     try { this.stream.getTracks().forEach(t => t.stop()); this.src.disconnect(); } catch {}
     $('liveBtn').textContent = 'Suona dal vivo'; $('liveBtn').disabled = false; $('livePanel').classList.add('hide');
     try { Studio.osmd && Studio.osmd.cursor.hide(); } catch {}
+    if (this.mode === 'tara') { if (!silent) this.taraFine(); return; }
     if (!silent && this.results.length) this.finish();
+    else if (!silent || silent === 'utente') Drill.stopAll();
   },
   cursorTo(gi) {
     const st = Studio; if (!st.osmd || !this.stops) return;
@@ -665,12 +691,14 @@ const Live = {
   mark(g, status, extra) {
     g.done = true; g.status = status;
     const col = status === 'ok' ? COLORS.ok : status === 'tardi' ? COLORS.late : status === 'fatica' ? COLORS.debole : COLORS.sbagliata;
+    if (this.mode === 'tara') return;
     Studio.paint(this.els[this.keyOf(g)], col);
     for (const n of g.notes) this.results.push({ ref: n.ref, id: n.id, k: n.k, measure: n.measure, midi: n.midi, startQ: n.startQ, status: status === 'ok' || status === 'tardi' ? 'ok' : status === 'fatica' ? 'debole' : status === 'sbagliata' ? 'sbagliata' : 'manca', rhythm: status === 'tardi' ? (extra && extra.dev < 0 ? 'in anticipo' : 'in ritardo') : null, dev: extra ? extra.dev : null, wrong: extra ? extra.wrong : null });
   },
   flash(g) { const els = this.els[this.keyOf(g)]; Studio.paint(els, COLORS.sbagliata); setTimeout(() => { if (!g.done) Studio.paint(els, null); }, 350); },
   show(msg) {
     const g = this.groups[this.pos];
+    if (!msg && g && this.mode === 'tara') msg = `Suona la ${g.notes[0].string}ª corda a vuoto (${C.noteName(g.notes[0].midi).replace(/\d+$/, '')})`;
     $('liveNext').textContent = msg || (g ? g.notes.map(n => `${C.noteName(n.midi).replace(/\d+$/, '')} (${n.string ? n.string + 'ª ' + (n.fret === 0 ? 'vuota' : 'tasto ' + n.fret) : ''})`).join(' + ') : 'Finito!');
     const ok = this.groups.filter(x => x.done && (x.status === 'ok' || x.status === 'tardi')).length;
     $('liveCount').textContent = `${this.pos}/${this.groups.length} · ${ok} giuste`;
@@ -682,9 +710,9 @@ const Live = {
   },
   /* giudica un attacco: quali note sento? */
   /* quanto la nota m sporge dal rumore di fondo (dB) e quanto è cresciuta rispetto a prima dell'attacco */
-  band(pre, post, m) {
+  band(pre, post, m, harm) {
     const binHz = this.sr / this.anL.fftSize; let snr = -99, rise = -99;
-    for (let h = 1; h <= 4; h++) {
+    for (const h of harm || [1, 2, 3, 4]) {
       const b = Math.round(440 * Math.pow(2, (m - 69) / 12) * h / binHz); if (b >= post.length - 2) break;
       let a = 0, k0 = b; for (let k = b - 1; k <= b + 1; k++) if (post[k] > a) { a = post[k]; k0 = k; }
       const s = 20 * Math.log10(a / (this.nfL[k0] || 1e-7));
@@ -700,12 +728,13 @@ const Live = {
     for (let m = 40; m <= 88; m++) { S[m] = this.harm(post, m, binHz); F[m] = this.harm(flux, m, binHz); P[m] = this.harm(pre, m, binHz); mS = Math.max(mS, S[m]); mF = Math.max(mF, F[m]); mP = Math.max(mP, P[m]); }
     const exp = g.notes.map(n => n.midi);
     let present = 0, wrong = null, wrongV = 0;
-    for (const m of exp) {
+    for (const nn of g.notes) {
+      const m = nn.midi, th = this.mode === 'tara' ? { snr: SENS.alta.snr, harm: [1, 2, 3, 4] } : Tara.forNote(nn, this.sensName);
       const ringing = P[m] / (mP || 1) > 0.3 && mP > mS * 0.15;
       const p = ringing ? F[m] / (mF || 1) : Math.max(0.8 * S[m] / (mS || 1), F[m] / (mF || 1));
-      const bd = this.band(pre, post, m); this.lastBand = { m, ...bd };
-      if (p >= 0.33 && bd.snr >= sens.snr && bd.rise >= sens.rise) present++;
-      for (let d = -3; d <= 3; d++) { const z = m + d; if (!d || exp.includes(z) || z < 40 || z > 88) continue; const v = F[z] / (mF || 1); if (v > wrongV && v > 0.6 && v > p * 1.6 && S[z] / (mS || 1) > 0.5 && S[z] > S[m] * 1.2 && this.band(pre, post, z).snr >= sens.snr + 6) { wrongV = v; wrong = z; } }
+      const bd = this.band(pre, post, m, th.harm); this.lastBand = { m, ...bd, need: th.snr };
+      if (p >= 0.33 && bd.snr >= th.snr && bd.rise >= sens.rise) present++;
+      for (let d = -3; d <= 3; d++) { const z = m + d; if (!d || exp.includes(z) || z < 40 || z > 88) continue; const v = F[z] / (mF || 1); if (v > wrongV && v > 0.6 && v > p * 1.6 && S[z] / (mS || 1) > 0.5 && S[z] > S[m] * 1.2 && this.band(pre, post, z).snr >= th.snr + 6) { wrongV = v; wrong = z; } }
     }
     const need = exp.length === 1 ? 1 : Math.ceil(exp.length / 2);
     return { ok: present >= need, wrong };
@@ -754,7 +783,7 @@ const Live = {
     if (fx > thr && now - this.lastOn > 0.12 && pk > this.nfLev + this.sens.lev && lev - before >= 4) {
       this.lastOn = now;
       const pre = (this.ring.find(r => r.t >= now - 0.09) || this.ring[0]).spec;
-      this.pending.push({ t: now, pre });
+      this.pending.push({ t: now, pre, lev: lev - this.nfLev });
       Studio.active();
     }
     // giudica gli attacchi dopo 110 ms
@@ -763,8 +792,15 @@ const Live = {
   },
   onset(o, post) {
     this.lastBand = null;
-    const dbg = () => { const b = this.lastBand; if (b) $('liveDbg').textContent = `ultimo attacco: ${C.noteName(b.m)} ${b.snr >= this.sens.snr ? 'sentita' : 'debole'} (+${Math.round(b.snr)} dB sul rumore)`; };
+    const dbg = () => { const b = this.lastBand; if (b) $('liveDbg').textContent = `ultimo attacco: ${C.noteName(b.m)} ${b.snr >= b.need ? 'sentita' : 'debole'} (+${Math.round(b.snr)} dB sul rumore)`; };
     setTimeout(() => { dbg(); (window.__live = window.__live || []).push({ t: +o.t.toFixed(2), pos: this.pos, ...(this.lastBand || {}) }); }, 0);
+    if (this.mode === 'tara') {
+      const g = this.groups[this.pos]; if (!g) return;
+      if (o.t < (this.acceptedAt || 0) + 0.3) return;
+      const j = this.judge(o.pre, post, g); if (!j.ok) { this.flash(g); return; }
+      this.taraRes[g.notes[0].string] = this.misura(post, g.notes[0].midi, o.lev);
+      this.acceptedAt = o.t; this.mark(g, 'ok'); this.next(); return;
+    }
     if (this.mode === 'aspetta') {
       const g = this.groups[this.pos]; if (!g) return;
       if (o.t < (this.acceptedAt || 0) + 0.16) return; // coda dell'attacco appena accettato
@@ -801,6 +837,26 @@ const Live = {
     const last = this.groups[this.groups.length - 1];
     if (tq * spq > (last.q + last.notes[0].durQ) * spq + 0.8) this.stop();
   },
+  /* taratura: armoniche sul rumore e intonazione di una corda a vuoto */
+  misura(post, midi, lev) {
+    const binHz = this.sr / this.anL.fftSize, f0 = 440 * Math.pow(2, (midi - 69) / 12), snrH = []; let bestC = null, bestS = -99;
+    for (let h = 1; h <= 6; h++) {
+      const b = Math.round(f0 * h / binHz); let a = 0, k0 = b; for (let k = b - 2; k <= b + 2; k++) if (post[k] > a) { a = post[k]; k0 = k; }
+      const snr = 20 * Math.log10(a / (this.nfL[k0] || 1e-7)); snrH.push(Math.round(snr));
+      if (h <= 4 && snr > bestS) { const y0 = Math.log(post[k0 - 1] + 1e-9), y1 = Math.log(post[k0] + 1e-9), y2 = Math.log(post[k0 + 1] + 1e-9); const d = 0.5 * (y0 - y2) / (y0 - 2 * y1 + y2 || 1e-9); bestS = snr; bestC = Math.round(1200 * Math.log2((k0 + d) * binHz / h / f0)); }
+    }
+    return { snrH, lev: Math.round(lev), cents: bestC };
+  },
+  taraFine() {
+    const c = this.taraRes, n = Object.keys(c).length;
+    if (n < 6) { avviso(`Taratura incompleta (${n} corde su 6): rifalla quando vuoi.`); return; }
+    Tara.set({ data: new Date().toISOString().slice(0, 10), corde: c });
+    const stonate = Object.entries(c).filter(([, v]) => v.cents != null && Math.abs(v.cents) > 15).map(([k, v]) => `${k}ª ${v.cents > 0 ? 'crescente' : 'calante'} di ${Math.abs(v.cents)} cent`);
+    const deb = Object.entries(c).filter(([, v]) => Math.max(...v.snrH) < 25).map(([k]) => k + 'ª');
+    toast('Taratura salvata: d\'ora in poi le soglie sono quelle della tua chitarra.');
+    $('taraInfo').textContent = `Tarata il ${new Date().toLocaleDateString('it-IT')}. ` + (stonate.length ? 'Accordatura: sembra ' + stonate.join(', ') + ' (controlla con l\'accordatore). ' : 'Accordatura a posto. ') + (deb.length ? `Corde che sento poco: ${deb.join(', ')} (avvicina il telefono).` : '');
+    logProblema('taratura ' + JSON.stringify(Object.fromEntries(Object.entries(c).map(([k, v]) => [k, [Math.max(...v.snrH), v.lev, v.cents]]))));
+  },
   skip() { const g = this.groups[this.pos]; if (!g) return; this.mark(g, 'manca'); this.next(); },
   async finish() {
     const st = Studio, rs = this.results;
@@ -815,11 +871,60 @@ const Live = {
     st.showResult(res, true);
     $('rTitolo').textContent = this.mode === 'aspetta' ? 'Com\'è andata (dal vivo, al tuo passo)' : 'Com\'è andata (dal vivo, a tempo)';
     await st.saveResult(res);
+    if (Drill.on) { Drill.after(res); return; }
     $('risultati').scrollIntoView({ behavior: 'smooth' });
   }
 };
+
+/* allena le battute difficili: una battuta alla volta, a tempo, e la velocità sale quando viene pulita */
+const Drill = {
+  on: false,
+  start(res) {
+    const st = Studio, target = st.item.bpmObiettivo || +$('bpm').value;
+    const off = st.range() ? st.range()[0] : 0;
+    this.list = [...new Set(res.measures.filter(m => m.notes && (m.acc < 0.9 || m.rhythmOff)).sort((a, b) => a.acc - b.acc).map(m => m.measure))].slice(0, 3);
+    if (!this.list.length) { toast('Nessuna battuta difficile: alza la velocità di 4 bpm.'); return; }
+    Object.assign(this, { on: true, i: 0, target, full: [$('da').value, $('a').value], prevMode: $('liveMode').value });
+    this.setBar(); this.go();
+  },
+  setBar() {
+    const n = Studio.score.measures.length, m = this.list[this.i];
+    $('da').value = m + 1; $('a').value = Math.min(n, m + 2);
+    this.bpm = Math.max(30, Math.round(this.target * 0.7)); this.clean = 0; this.giro = 0;
+  },
+  go() {
+    $('bpm').value = this.bpm; $('bpmLab').textContent = this.bpm; $('liveMode').value = 'tempo';
+    this.giro++; this.status();
+    Live.start();
+  },
+  status(extra) {
+    const m = this.list[this.i], num = Studio.score.measures[m].number;
+    $('drillInfo').classList.remove('hide');
+    $('drillInfo').textContent = `Allenamento: battuta ${num} (${this.i + 1} di ${this.list.length}) · giro ${this.giro} · ${this.bpm} bpm · pulite di fila ${this.clean}/3` + (extra ? ' · ' + extra : '');
+  },
+  after(res) {
+    const s = res.summary, ok = s.acc >= 0.9 && (s.rhythm == null || s.rhythm >= 0.8);
+    let msg;
+    if (ok) { this.clean++; if (this.bpm < this.target) { this.bpm = Math.min(this.target, this.bpm + 5); msg = 'pulita! +5 bpm'; } else msg = 'pulita a velocità piena'; }
+    else { this.clean = 0; if (s.acc < 0.7) { this.bpm = Math.max(30, this.bpm - 5); msg = 'rallento di 5 bpm'; } else msg = 'quasi: riprova'; }
+    if (this.clean >= 3 && this.bpm >= this.target) {
+      this.i++;
+      if (this.i >= this.list.length) { toast('Battute difficili sistemate! Ora riprova il brano intero.'); this.stopAll(); return; }
+      this.setBar(); msg = 'battuta fatta, passo alla prossima';
+    }
+    this.status(msg); toast(msg);
+    setTimeout(() => { if (this.on && !Live.on) this.go(); }, 2500);
+  },
+  stopAll() {
+    if (!this.on) return; this.on = false;
+    $('da').value = this.full[0]; $('a').value = this.full[1]; $('liveMode').value = this.prevMode; $('drillInfo').classList.add('hide');
+  }
+};
+$('drillBtn').onclick = () => { if (Studio.result) Drill.start(Studio.result); };
+$('taraBtn').onclick = () => { Live.wantTara = true; Live.start(); };
+{ const t = Tara.get(); if (t) $('taraInfo').textContent = `Tarata il ${new Date(t.data).toLocaleDateString('it-IT')}.`; }
 $('liveBtn').onclick = () => Live.start();
-$('liveStop').onclick = () => Live.stop();
+$('liveStop').onclick = () => { Drill.stopAll(); Live.stop(); };
 $('liveSkip').onclick = () => Live.skip();
 
 /* frasi semplici dagli errori */

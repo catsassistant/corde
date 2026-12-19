@@ -236,6 +236,8 @@ dialog::backdrop{background:#0008}
             <select id="liveMode" aria-label="Modo"><option value="aspetta">Aspetta me</option><option value="tempo">A tempo</option></select>
             <select id="liveSens" aria-label="Sensibilità"><option value="bassa">Sensibilità bassa</option><option value="media" selected>Sensibilità media</option><option value="alta">Sensibilità alta</option></select>
           </div>
+          <div class="row" style="margin-top:6px"><button class="btn" id="taraBtn">Taratura (corde a vuoto)</button></div>
+          <p class="small mute" id="taraInfo">Fai la taratura una volta: suoni le 6 corde a vuoto e le soglie si adattano alla tua chitarra e al tuo telefono.</p>
           <p class="small mute" style="margin-top:6px">Le note si colorano mentre suoni. Per un controllo più preciso, registra e analizza dopo:</p>
         </div>
         <div class="rec" id="recLive">
@@ -261,6 +263,7 @@ dialog::backdrop{background:#0008}
             <div class="row" style="justify-content:space-between;align-items:baseline"><b id="liveNext" style="font-size:22px">–</b><span class="small mute" id="liveCount"></span></div>
             <div class="meter" style="margin:6px 0;position:relative"><i id="liveLvl"></i><b id="liveSoglia" title="soglia" style="position:absolute;top:0;bottom:0;width:2px;background:var(--ink);left:0"></b></div>
             <div class="small mute" id="liveDbg" style="min-height:1.3em"></div>
+            <div class="small" id="drillInfo" style="font-weight:600"></div>
             <div class="row"><button class="btn" id="liveSkip">Salta nota</button><button class="btn" id="liveStop">Fine</button></div>
           </div>
     <div class="legend" id="legend"><span><i style="background:var(--ok)"></i>giusta</span><span><i style="background:var(--weak)"></i>debole</span><span><i style="background:var(--bad)"></i>sbagliata o mancante</span><span><i style="background:var(--late)"></i>fuori tempo</span></div>
@@ -271,6 +274,7 @@ dialog::backdrop{background:#0008}
       <h3 style="margin-top:14px">Battuta per battuta <span class="small mute">(tocca per ripeterla)</span></h3>
       <div class="mstrip" id="mstrip"></div>
       <div class="card"><h3>Da sistemare</h3><ul class="issues" id="issues"></ul>
+        <div class="row" style="margin-top:10px"><button class="btn brass" id="drillBtn">Allena le battute difficili</button></div>
         <div class="row" style="margin-top:10px"><button class="btn" id="ascoltaMe">Riascolta la registrazione</button><button class="btn" id="consiglio">Chiedi a Claude un consiglio</button></div>
         <p id="consiglioTxt" style="margin-top:10px;white-space:pre-wrap"></p>
       </div>
