@@ -647,6 +647,9 @@ function xmlFromSeq(title, seq, opts) {
   let body = '';
   measures.forEach((m, i) => {
     body += `<measure number="${pick ? i : i + 1}"${pick && i === 0 ? ' implicit="yes"' : ''}>`;
+    const rp = opts.repeats || [];
+    if (rp.some(r => r[0] === i && i > 0)) body += '<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>';
+    if (i > 0 && opts.keys && opts.keys[i] != null) body += `<attributes><key><fifths>${opts.keys[i]}</fifths></key></attributes>`;
     if (i === 0) {
       body += `<attributes><divisions>${div}</divisions><key><fifths>${opts.fifths || 0}</fifths></key><time><beats>${beats}</beats><beat-type>${bt}</beat-type></time><staves>2</staves>`
         + `<clef number="1"><sign>G</sign><line>2</line><clef-octave-change>-1</clef-octave-change></clef><clef number="2"><sign>TAB</sign><line>5</line></clef>`
@@ -656,7 +659,8 @@ function xmlFromSeq(title, seq, opts) {
     body += m.evs.map(ev => noteXml(ev, 1)).join('');
     body += `<backup><duration>${Math.round(m.evs.reduce((a, e) => a + e.dur, 0) * div)}</duration></backup>`;
     body += m.evs.map(ev => noteXml(ev, 2)).join('');
-    if (i === measures.length - 1) body += '<barline location="right"><bar-style>light-heavy</bar-style></barline>';
+    if ((opts.repeats || []).some(r => r[1] === i)) body += '<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward"/></barline>';
+    else if (i === measures.length - 1) body += '<barline location="right"><bar-style>light-heavy</bar-style></barline>';
     body += '</measure>';
   });
   return `<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1"><work><work-title>${title}</work-title></work><identification><creator type="composer">${opts.composer || 'Esercizio'}</creator></identification><part-list><score-part id="P1"><part-name>Chitarra</part-name></score-part></part-list><part id="P1">${body}</part></score-partwise>`;
@@ -752,14 +756,39 @@ function pieces() {
       [ev(1.5, n('A2'), n('A3'))]);
     L.push({ id: 'pd-per-elisa', titolo: 'Per Elisa (tema)', autore: 'L. van Beethoven, arr. semplice', livello: 2, tempo: 60, scopo: 'Il tema famoso: melodia sui cantini, bassi a vuoto sulla 5ª e 6ª corda.', xml: xmlFromSeq('Per Elisa (tema)', seq, { tempo: 60, beats: 3, beatType: 8, pickup: 0.5, composer: 'L. van Beethoven' }) });
   }
-  // Romance (anonimo), prime 4 battute: terzine con melodia sul cantino, Si e Sol a vuoto, Mi basso
+  // Romance anonima ("Giochi proibiti", "Spanish Romance"), completa: trascritta dall'edizione di Yuichi Nakatani
+  // (IMSLP, pubblico dominio). Terzine melodia (a) + due voci interne (i, m), basso col pollice. Tolta l'acciaccatura di b. 5.
   {
     const t = 1 / 3, seq = [];
-    // Mi minore: Si e Sol a vuoto, basso Mi; La minore: barré al V (Mi sulla 2ª, Do sulla 3ª), basso La a vuoto
-    const bar = (mel, am) => mel.forEach((m, i) => { seq.push(ev(t, ...(i === 0 ? [am ? n('A2') : n('E2'), N(1, m)] : [N(1, m)]))); seq.push(ev(t, am ? N(2, 5) : n('B3'))); seq.push(ev(t, am ? N(3, 5) : n('G3'))); });
-    bar([7, 7, 7]); bar([7, 5, 3]); bar([3, 2, 0]); bar([0, 3, 7]);
-    bar([12, 12, 12]); bar([12, 10, 8]); bar([8, 7, 5], 1); bar([5, 7, 8], 1);
-    L.push({ id: 'pd-romance', titolo: 'Giochi proibiti — Romance (inizio)', autore: 'Anonimo, battute 1–8', livello: 2, tempo: 60, scopo: 'Terzine a-m-i sulle prime tre corde, pollice sul basso. Melodia sul cantino dal VII al XII tasto, poi barré al V.', xml: xmlFromSeq('Romance', seq, { tempo: 60, beats: 3, composer: 'Anonimo' }) });
+    // bar(melodia [[corda,tasto]x3], voce interna 1, voce interna 2, bassi per tempo [b1, b2, b3] o un basso solo)
+    const bar = (mel, i1, i2, bass) => mel.forEach((m, k) => {
+      const b = Array.isArray(bass[0]) ? bass[k] : (k === 0 ? bass : null);
+      seq.push(ev(t, ...(b ? [N(b[0], b[1])] : []), N(m[0], m[1]))); seq.push(ev(t, N(i1[0], i1[1]))); seq.push(ev(t, N(i2[0], i2[1])));
+    });
+    const c1 = (...fr) => fr.map(f => [1, f]);
+    const E2 = [6, 0], A2 = [5, 0], B2v = [6, 7], B2 = [5, 2], Fs2 = [6, 2], G3 = [3, 0], B3 = [2, 0];
+    // Mi minore
+    bar(c1(7, 7, 7), G3, B3, E2); bar(c1(7, 5, 3), G3, B3, E2); bar(c1(3, 2, 0), G3, B3, E2); bar(c1(0, 3, 7), G3, B3, E2);
+    bar(c1(12, 12, 12), G3, B3, E2); bar(c1(12, 10, 8), G3, B3, E2);
+    bar(c1(8, 7, 5), [3, 5], [2, 5], A2); bar(c1(5, 7, 8), [3, 5], [2, 5], A2);
+    bar(c1(7, 8, 7), [3, 8], [2, 7], B2v); bar(c1(11, 8, 7), [3, 8], [2, 7], B2v);
+    bar(c1(7, 5, 3), G3, B3, E2); bar(c1(3, 2, 0), G3, B3, E2);
+    bar(c1(2, 2, 2), [3, 2], B3, B2); bar(c1(2, 3, 2), [3, 2], B3, B2);
+    bar(c1(0, 0, 0), G3, B3, [[4, 2], [5, 2], [6, 3]]);
+    seq.push(ev(3, N(6, 0), N(3, 0), N(2, 0), N(1, 0)));
+    // Mi maggiore
+    const Gs3 = [3, 1];
+    bar(c1(4, 4, 4), Gs3, B3, E2); bar(c1(4, 2, 0), Gs3, B3, E2);
+    bar([[1, 0], [2, 4], [2, 4]], [4, 4], [3, 2], Fs2); bar([[2, 4], [2, 3], [2, 4]], [4, 4], [3, 2], Fs2);
+    bar(c1(9, 9, 9), [3, 8], [2, 7], B2v); bar(c1(9, 11, 9), [3, 8], [2, 7], B2v);
+    bar(c1(9, 7, 7), [3, 9], [2, 9], E2); bar(c1(7, 9, 11), [3, 9], [2, 9], E2);
+    bar(c1(12, 12, 12), [3, 9], [2, 9], E2); bar(c1(12, 11, 10), [3, 9], [2, 9], E2);
+    bar(c1(9, 9, 9), [3, 6], [2, 5], A2); bar(c1(9, 7, 5), [3, 6], [2, 5], A2);
+    bar(c1(4, 4, 4), Gs3, B3, B2); bar(c1(4, 5, 2), [3, 2], [2, 4], B2);
+    bar(c1(0, 0, 0), Gs3, B3, [[4, 2], [5, 2], [6, 4]]);
+    seq.push(ev(3, N(6, 0), N(3, 1), N(2, 0), N(1, 0)));
+    L.push({ id: 'pd-romance', titolo: 'Giochi proibiti — Romance', autore: 'Anonimo (attribuita a Sor), ed. Y. Nakatani', livello: 3, tempo: 60, scopo: 'Terzine a-i-m con la melodia sul cantino, pollice sul basso. Seconda parte in Mi maggiore con barré al VII e al IX.',
+      xml: xmlFromSeq('Spanish Romance', seq, { tempo: 60, beats: 3, fifths: 1, keys: { 16: 4 }, repeats: [[0, 15], [16, 31]], composer: 'Anonimo' }) });
   }
   return L;
 }
