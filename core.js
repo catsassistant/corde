@@ -843,7 +843,7 @@ function accordatura(notes) {
     const s = 6 - k, cnt = {};
     for (const n of notes) if (n.string === s && n.fret >= 0) { const o = n.midiW - n.fret; cnt[o] = (cnt[o] || 0) + 1; }
     const best = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0];
-    return best != null && Math.abs(best - t) <= 7 ? +best : t;
+    return best != null && best - t >= -2 && best - t <= 12 ? +best : t; // da Re calante (−2) a capo al 12°
   });
 }
 // capo e Re calante ricavati dall'accordatura del file (altezze reali, tasti relativi al capo)
