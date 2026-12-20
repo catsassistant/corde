@@ -658,7 +658,7 @@ const Live = {
     const els = st.noteEls();
     let stops = null; if (st.osmd && !tara) { try { stops = st.cursorStops(played); st.osmd.cursor.show(); } catch { stops = null; } }
     Object.assign(this, { on: true, stream, src, anS, anL, sr, played, groups, els, stops, pos: 0, cpos: 0, mode: tara ? 'tara' : $('liveMode').value, taraRes: {}, bpm: +$('bpm').value,
-      fS: new Float32Array(anS.frequencyBinCount), fL: new Float32Array(anL.frequencyBinCount), prevS: null, flux: [], ring: [], pending: [], lastOn: 0, results: [], t0: 0,
+      fS: new Float32Array(anS.frequencyBinCount), fL: new Float32Array(anL.frequencyBinCount), prevS: null, flux: [], ring: [], pending: [], conf: null, lastOn: 0, results: [], t0: 0,
       sensName: tara ? 'alta' : $('liveSens').value, sens: { ...(SENS[tara ? 'alta' : $('liveSens').value] || SENS.media), lev: tara ? SENS.alta.lev : Tara.onsetLev($('liveSens').value) }, cal: [], calUntil: ctx.currentTime + 1.2, nfS: null, nfL: null, nfLev: -100, levHist: [] });
     try { localStorage.setItem('corde-sens', $('liveSens').value); } catch {}
     // registro anche l'audio della prova, per la diagnosi (si scarica alla fine se serve)
@@ -752,7 +752,7 @@ const Live = {
     }
     return { cnt, contrast: Math.round(best), ok: cnt >= 2 && lowOk, rB: Math.round(rB) };
   },
-  judge(pre, post, g) {
+  judge(pre, post, g, mid) {
     const binHz = this.sr / this.anL.fftSize, sens = this.sens;
     const flux = post.map((v, i) => Math.max(0, v - pre[i] * 0.9));
     const S = {}, F = {}, P = {}; let mS = 0, mF = 0, mP = 0;
@@ -764,12 +764,53 @@ const Live = {
       const ringing = P[m] / (mP || 1) > 0.3 && mP > mS * 0.15;
       const p = ringing ? F[m] / (mF || 1) : Math.max(0.8 * S[m] / (mS || 1), F[m] / (mF || 1));
       const bd = this.band(pre, post, m, th.harm), tn = this.tonal(post, m, exp, this.tonNeed(), pre);
-      this.lastBand = { m, ...bd, need: th.snr, ton: tn };
-      if (p >= 0.33 && bd.snr >= th.snr && bd.rise >= sens.rise && tn.ok) present++;
+      const tu = tn.ok ? this.tunOk(nn, post, mid) : { ok: false, cents: null, drift: null };
+      if (tn.ok && tu.ok) { const sp = this.spiegato(pre, post, exp); tu.picco = sp.f; if (!sp.ok) tu.ok = false; }
+      this.lastBand = { m, ...bd, need: th.snr, ton: tn, tun: tu };
+      if (p >= 0.33 && bd.snr >= th.snr && bd.rise >= sens.rise && tn.ok && tu.ok) present++;
       for (let d = -3; d <= 3; d++) { const z = m + d; if (!d || exp.includes(z) || z < 40 || z > 88) continue; const v = F[z] / (mF || 1); if (v > wrongV && v > 0.6 && v > p * 1.6 && S[z] / (mS || 1) > 0.5 && S[z] > S[m] * 1.2 && this.band(pre, post, z).snr >= th.snr + 6 && this.tonal(post, z, [z], this.tonNeed() + 3).ok) { wrongV = v; wrong = z; } }
     }
     const need = exp.length === 1 ? 1 : Math.ceil(exp.length / 2);
     return { ok: present >= need, wrong };
+  },
+  /* intonazione: di quanti cents l'armonica più forte (fra la 1ª e la 4ª, sopra 150 Hz) sta dalla nota attesa.
+     Una corda pizzicata è intonata e ferma; una voce scivola e quasi mai cade giusta sulla nota. */
+  pitch(spec, m, h0) {
+    const binHz = this.sr / this.anL.fftSize, f0 = 440 * Math.pow(2, (m - 69) / 12), L = k => 20 * Math.log10((spec[k] || 1e-9));
+    let best = null;
+    for (let h = 1; h <= 4; h++) {
+      if (h0 && h !== h0) continue; if (!h0 && f0 * h < 150 && h < 4) continue;
+      const c = f0 * h / binHz, w = Math.max(2, Math.round(c * 0.035)); let k0 = -1, a = 0;
+      for (let k = Math.round(c) - w; k <= Math.round(c) + w; k++) if (spec[k] > a && spec[k] >= spec[k - 1] && spec[k] >= spec[k + 1]) { a = spec[k]; k0 = k; }
+      if (k0 < 1 || (best && a <= best.a)) continue;
+      const y1 = L(k0 - 1), y2 = L(k0), y3 = L(k0 + 1), den = y1 - 2 * y2 + y3, d = den ? Math.max(-0.5, Math.min(0.5, 0.5 * (y1 - y3) / den)) : 0;
+      best = { h, a, cents: 1200 * Math.log2((k0 + d) * binHz / (f0 * h)) };
+    }
+    return best;
+  },
+  tunOk(nn, post, mid) {
+    const pn = this.pitch(post, nn.midi); if (!pn) return { ok: false, cents: null, drift: null };
+    const pm = mid ? this.pitch(mid, nn.midi, pn.h) : null, drift = pm ? Math.abs(pn.cents - pm.cents) : mid ? 99 : null;
+    const t = Tara.get(), c = t && t.corde[Tara.stringOf(nn)], off = this.mode === 'tara' ? 0 : (c && c.cents) || 0;
+    const tol = this.mode === 'tara' ? 60 : { bassa: 25, media: 35, alta: 45 }[this.sensName] || 35;
+    return { ok: Math.abs(pn.cents - off) <= tol && (drift == null || drift <= 12), cents: Math.round(pn.cents - off), drift: drift == null ? null : Math.round(drift) };
+  },
+  /* il picco più forte fra quelli appena cresciuti deve essere un'armonica di una nota attesa:
+     una voce o un'altra nota che "toccano" qualche armonica giusta hanno comunque il loro picco principale altrove.
+     Le note che suonavano già (code, corde che risuonano) non crescono e non contano. */
+  spiegato(pre, post, exp) {
+    const binHz = this.sr / this.anL.fftSize, kLo = Math.ceil(70 / binHz), kHi = Math.min(post.length - 4, Math.floor(2500 / binHz));
+    let kb = -1, ab = 0;
+    for (let k = kLo; k <= kHi; k++) {
+      const a = post[k]; if (a <= ab || a < post[k - 1] || a < post[k + 1] || a < post[k - 3] * 1.6 || a < post[k + 3] * 1.6) continue;
+      if (a < (this.nfL[k] || 1e-7) * 3.2) continue; // almeno 10 dB sul rumore
+      if (a < Math.max(pre[k - 1] || 0, pre[k], pre[k + 1] || 0) * 2) continue; // cresciuto di almeno 6 dB
+      kb = k; ab = a;
+    }
+    if (kb < 0) return { ok: true, f: null };
+    const f = kb * binHz;
+    const ok = exp.some(e => { const f0 = 440 * Math.pow(2, (e - 69) / 12), h = Math.round(f / f0); return h >= 1 && h <= 40 && Math.abs(f - h * f0) <= Math.max(1.5 * binHz, Math.min(h * f0 * 0.03, f0 * 0.25)); });
+    return { ok, f: Math.round(f) };
   },
   tonNeed() { return { bassa: 15, media: 11, alta: 8 }[this.sensName] || 11; },
   tick() {
@@ -816,44 +857,46 @@ const Live = {
     const thr = Math.max(med * 2.2, 60 * nb / 100);
     // 3) un attacco: il flusso salta, il livello supera il rumore ed è appena cresciuto (che sia una nota lo decide judge, dai toni)
     if (fx > thr && now - this.lastOn > 0.12 && pk > this.nfLev + this.sens.lev && lev - before >= 2.5) {
-      this.lastOn = now;
+      this.lastOn = now; if (this.conf) this.verifica(big(), now, true);
       const pre = lin((this.ring.find(r => r.t >= now - 0.09) || this.ring[0]).db);
       this.pending.push({ t: now, pre, lev: lev - this.nfLev });
       Studio.active();
     }
+    if (this.conf) this.verifica(big(), now, false);
     // giudica gli attacchi dopo 110 ms
-    while (this.pending.length && now - this.pending[0].t >= 0.11) { const o = this.pending.shift(); this.onset(o, big()); }
+    while (this.pending.length && now - this.pending[0].t >= 0.11) { const o = this.pending.shift(), r = this.ring.find(r => r.t >= o.t + 0.05); this.onset(o, big(), r && now - r.t >= 0.04 ? lin(r.db) : null); }
     // 4) rete di sicurezza (al tuo passo e taratura): se l'attacco mi è sfuggito ma la nota attesa ora c'è
     //    ed è cresciuta di almeno 6 dB rispetto a 0,2 s fa, la conto lo stesso
-    if ((this.mode === 'aspetta' || this.mode === 'tara') && this.nt % 5 === 0 && !this.pending.length && now - (this.acceptedAt || 0) > 0.25 && now - this.lastOn > 0.15 && pk > this.nfLev + this.sens.lev) {
+    if ((this.mode === 'aspetta' || this.mode === 'tara') && this.nt % 5 === 0 && !this.pending.length && !this.conf && now - (this.acceptedAt || 0) > 0.25 && now - this.lastOn > 0.15 && pk > this.nfLev + this.sens.lev) {
       const g = this.groups[this.pos], old = this.ring.find(r => r.t >= now - 0.2);
       if (g && old && now - old.t > 0.15 && old.t >= (this.acceptedAt || 0) + 0.2) { // il confronto parte da dopo la nota precedente
         const pre = lin(old.db), post = big(), nn = g.notes[g.notes.length > 1 ? 1 : 0];
         const th = this.mode === 'tara' ? { snr: SENS.alta.snr, harm: [1, 2, 3, 4] } : Tara.forNote(nn, this.sensName);
         const bd = this.band(pre, post, nn.midi, th.harm);
-        if (bd.rise >= 6 && bd.snr >= th.snr && this.judge(pre, post, g).ok) { this.lastOn = now; this.onset({ t: now, pre, lev: lev - this.nfLev, via: 'presenza' }, post); }
+        const r = this.ring.find(r => r.t >= now - 0.06), mid = r && now - r.t >= 0.04 ? lin(r.db) : null;
+        if (bd.rise >= 6 && bd.snr >= th.snr && this.judge(pre, post, g, mid).ok) { this.lastOn = now; this.onset({ t: now, pre, lev: lev - this.nfLev, via: 'presenza' }, post, mid); }
       }
     }
     if (this.mode === 'tempo') this.clock(now);
     const dt = performance.now() - t0; this.calc = (this.calc || dt) * 0.95 + dt * 0.05;
   },
-  onset(o, post) {
+  onset(o, post, mid) {
     this.lastBand = null;
-    const dbg = () => { const b = this.lastBand; if (b) $('liveDbg').textContent = `ultimo attacco: ${C.noteName(b.m)} ${b.snr >= b.need && b.ton.ok ? 'sentita' : b.ton.ok ? 'debole' : 'non è una nota'} (+${Math.round(b.snr)} dB sul rumore, ${b.ton.cnt} armoniche nette) · calcolo ${(this.calc || 0).toFixed(1)} ms`; };
-    setTimeout(() => { dbg(); const b = this.lastBand; this.log.push({ t: +(o.t - this.tStart).toFixed(2), pos: this.pos, via: o.via || 'attacco', lev: Math.round(o.lev), ...(b ? { m: b.m, snr: Math.round(b.snr), rise: Math.round(b.rise), need: b.need, ton: b.ton } : {}) }); window.__live = this.log; }, 0);
+    const dbg = () => { const b = this.lastBand; if (b) $('liveDbg').textContent = `ultimo attacco: ${C.noteName(b.m)} ${!b.ton.ok ? 'non è una nota' : b.tun && !b.tun.ok ? 'stonata o instabile (voce?)' : b.snr >= b.need ? 'sentita' : 'debole'} (+${Math.round(b.snr)} dB sul rumore, ${b.ton.cnt} armoniche nette) · calcolo ${(this.calc || 0).toFixed(1)} ms`; };
+    setTimeout(() => { dbg(); const b = this.lastBand; this.log.push({ t: +(o.t - this.tStart).toFixed(2), pos: this.pos, via: o.via || 'attacco', lev: Math.round(o.lev), ...(b ? { m: b.m, snr: Math.round(b.snr), rise: Math.round(b.rise), need: b.need, ton: b.ton, tun: b.tun } : {}) }); window.__live = this.log; }, 0);
     if (this.mode === 'tara') {
       const g = this.groups[this.pos]; if (!g) return;
       if (o.t < (this.acceptedAt || 0) + 0.3) return;
-      const j = this.judge(o.pre, post, g); if (!j.ok) { this.flash(g); return; }
-      this.taraRes[g.notes[0].string] = this.misura(post, g.notes[0].midi, o.lev);
-      this.acceptedAt = o.t; this.mark(g, 'ok'); this.next(); return;
+      const j = this.judge(o.pre, post, g, mid); if (!j.ok) { this.flash(g); return; }
+      const mis = this.misura(post, g.notes[0].midi, o.lev);
+      this.conferma(o, g, post, () => { this.taraRes[g.notes[0].string] = mis; this.acceptedAt = o.t; this.mark(g, 'ok'); this.next(); }); return;
     }
     if (this.mode === 'aspetta') {
       const g = this.groups[this.pos]; if (!g) return;
       if (o.t < (this.acceptedAt || 0) + 0.16) return; // coda dell'attacco appena accettato
-      const j = this.judge(o.pre, post, g);
+      const j = this.judge(o.pre, post, g, mid);
       const prev = this.groups[this.pos - 1];
-      if (j.ok) { this.mark(g, g.tries ? 'fatica' : 'ok'); this.acceptedAt = o.t; this.next(); }
+      if (j.ok) this.conferma(o, g, post, () => { this.mark(g, g.tries ? 'fatica' : 'ok'); this.acceptedAt = o.t; this.next(); });
       else if (j.wrong != null && !(prev && prev.notes.some(n => n.midi === j.wrong) && o.t - (this.acceptedAt || 0) < 0.5)) { g.tries++; g.wrong = j.wrong; this.flash(g); this.show(); }
     } else {
       // a tempo: l'attacco va alla nota attesa più vicina, ancora aperta
@@ -861,11 +904,35 @@ const Live = {
       let best = null, bd = 1e9;
       for (let i = Math.max(0, this.pos - 2); i < Math.min(this.groups.length, this.pos + 4); i++) { const g = this.groups[i]; if (g.done) continue; const d = Math.abs(g.q - tq) * spq; if (d < bd) { bd = d; best = g; } }
       if (!best || bd > 0.35) return;
-      const j = this.judge(o.pre, post, best);
+      const j = this.judge(o.pre, post, best, mid);
       const dev = Math.round(((tq - best.q) * spq - 0.03) * 1000);
       if (j.ok) this.mark(best, Math.abs(dev) > 120 ? 'tardi' : 'ok', { dev });
       else if (j.wrong != null) this.mark(best, 'sbagliata', { dev, wrong: j.wrong });
     }
+  },
+  /* conferma: 0,14 s dopo la nota deve avere ancora lo stesso tono (una corda resta ferma, una voce scivola) */
+  conferma(o, g, post, ok) {
+    const nn = g.notes.reduce((a, b) => b.midi > a.midi ? b : a), p = this.pitch(post, nn.midi);
+    if (!p) { ok(); return; }
+    // controllo l'armonica più forte e anche la più bassa sopra 150 Hz (la "base" della nota): devono restare ferme tutte e due
+    const f0 = 440 * Math.pow(2, (nn.midi - 69) / 12), hb = f0 >= 150 ? 1 : f0 * 2 >= 150 ? 2 : f0 * 3 >= 150 ? 3 : 4;
+    const hs = [{ h: p.h, cents: p.cents, a: p.a }];
+    if (hb !== p.h) { const q = this.pitch(post, nn.midi, hb); hs.push(q ? { h: hb, cents: q.cents, a: q.a } : { h: hb, cents: null }); }
+    this.conf = { o, g, m: nn.midi, hs, at: Audio.ctx.currentTime, ok };
+  },
+  verifica(spec, now, forzata) {
+    const c = this.conf; if (!c) return; if (!forzata && now - c.at < 0.14) return;
+    this.conf = null;
+    let peggio = 0, sparita = false;
+    for (const x of c.hs) {
+      const p = this.pitch(spec, c.m, x.h);
+      if (x.cents == null || !p || p.a < x.a * 0.18) { sparita = true; continue; }
+      peggio = Math.max(peggio, Math.abs(p.cents - x.cents));
+    }
+    const tenuta = now - c.at < 0.05 || (!sparita && peggio <= 25);
+    const r = this.log.slice().reverse().find(x => x.t === +(c.o.t - this.tStart).toFixed(2)); if (r) r.conferma = sparita ? 'sparita' : Math.round(peggio);
+    if (tenuta) c.ok();
+    else { $('liveDbg').textContent = `ultimo attacco: ${C.noteName(c.m)} non confermata (il tono ${sparita ? 'non è rimasto' : 'si è spostato di ' + Math.round(peggio) + ' cents'}: voce o rumore?)`; this.flash(c.g); }
   },
   next() {
     this.pos++;
