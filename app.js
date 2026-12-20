@@ -611,6 +611,7 @@ function inClaude() { return !!(window.claude && window.claude.use); }
 
 /* ---------------- Dal vivo: ascolta e colora mentre suoni ---------------- */
 /* sensibilità del dal vivo: lev = dB sopra il rumore per un attacco, snr = dB della nota attesa sul rumore, rise = dB di crescita nella sua banda */
+const med = a => { const t = a.slice().sort((x, y) => x - y); return t[Math.floor(t.length / 2)]; };
 const lin = db => { const o = new Float32Array(db.length); for (let i = 0; i < db.length; i++) o[i] = Math.pow(10, Math.max(-140, db[i]) / 20); return o; };
 const SENS = { bassa: { lev: 18, snr: 22, rise: 5 }, media: { lev: 13, snr: 16, rise: 3 }, alta: { lev: 9, snr: 11, rise: 2 } };
 try { const v = localStorage.getItem('corde-sens'); if (v && SENS[v]) $('liveSens').value = v; } catch {}
@@ -652,7 +653,7 @@ const Live = {
     const tara = this.wantTara; this.wantTara = false;
     const played = tara ? { notes: [6, 5, 4, 3, 2, 1].map((c, i) => ({ midi: OPEN[c], string: c, fret: 0, startQ: i, measure: -1, inMeasureQ: i, durQ: 1 })) } : C.expand(st.score, $('ritornelli').checked, st.range());
     const groups = [];
-    played.notes.forEach(n => { const g = groups[groups.length - 1]; if (g && Math.abs(g.q - n.startQ) < 1e-6) g.notes.push(n); else groups.push({ q: n.startQ, notes: [n], tries: 0, done: false }); });
+    played.notes.forEach(n => { const g = groups[groups.length - 1]; if (g && Math.abs(g.q - n.startQ) < 1e-6) g.notes.push(n); else groups.push({ i: groups.length, q: n.startQ, notes: [n], tries: 0, done: false }); });
     // pulisci i colori di prima
     st.result = null; if (st.osmd) { st.colorOsmd(false); st.osmd.render(); } else st.drawTab();
     const els = st.noteEls();
@@ -674,11 +675,13 @@ const Live = {
       this.countIn = out; this.spq = spq;
     }
     this.show('Silenzio un attimo: misuro il rumore…');
+    this.zeroDa = null; this.tun = []; this.tunS = {}; this.tunMed = 0; this.ev = []; this.evConf = null; this.cand = null; this.miss = 0; this.taraC = Tara.get(); this.wakeOn();
     this.timer = setInterval(() => this.tick(), 10);
   },
   stop(silent) {
     if (!this.on) return;
     this.on = false; clearInterval(this.timer);
+    try { this.wake && this.wake.release(); } catch {} this.wake = null;
     try { if (this.rec && this.rec.state !== 'inactive') { const chunks = this.recChunks, info = { quando: new Date().toISOString(), brano: Studio.item && Studio.item.titolo, modo: this.mode, sens: this.sensName, calcoloMs: +(this.calc || 0).toFixed(2), rumore: Math.round(this.nfLev), taratura: Tara.get(), pos: this.pos, note: this.groups.length, attacchi: this.log };
       this.rec.onstop = () => { this.diag = { blob: new Blob(chunks, { type: this.rec.mimeType || 'audio/webm' }), info }; $('diagBtn').classList.remove('hide'); }; this.rec.stop(); } } catch {}
     try { this.stream.getTracks().forEach(t => t.stop()); this.src.disconnect(); } catch {}
@@ -688,6 +691,8 @@ const Live = {
     if (!silent && this.results.length) this.finish();
     else if (!silent || silent === 'utente') Drill.stopAll();
   },
+  /* schermo sempre acceso mentre ascolto: se si spegne, Android toglie il microfono alla pagina */
+  async wakeOn() { try { if (navigator.wakeLock && this.on) this.wake = await navigator.wakeLock.request('screen'); } catch { this.wake = null; } },
   cursorTo(gi) {
     const st = Studio; if (!st.osmd || !this.stops) return;
     const q = this.groups[gi] ? this.groups[gi].q : Infinity;
@@ -695,7 +700,7 @@ const Live = {
   },
   keyOf(g) { const n = g.notes[0]; return n.measure + '|' + Math.round(n.inMeasureQ * 96); },
   mark(g, status, extra) {
-    g.done = true; g.status = status;
+    g.done = true; g.status = status; g.tAcc = +(Audio.ctx.currentTime - this.tStart).toFixed(2); if (status === 'ok') this.ev = [];
     const col = status === 'ok' ? COLORS.ok : status === 'tardi' ? COLORS.late : status === 'fatica' ? COLORS.debole : COLORS.sbagliata;
     if (this.mode === 'tara') return;
     Studio.paint(this.els[this.keyOf(g)], col);
@@ -709,9 +714,18 @@ const Live = {
     const ok = this.groups.filter(x => x.done && (x.status === 'ok' || x.status === 'tardi')).length;
     $('liveCount').textContent = `${this.pos}/${this.groups.length} · ${ok} giuste`;
   },
+  /* frequenza attesa di una nota SULLA TUA chitarra: La 440 corretto con l'accordatura (taratura per corda, o imparata mentre suoni) */
+  // base: la corda a vuoto dalla taratura (se c'è); in più lo scarto che imparo dalle note che suoni (mediana)
+  baseC(m) { const t = this.taraC, c = t && t.corde[Tara.stringOf({ midi: m })]; return c && c.cents != null ? c.cents : 0; },
+  offC(m) {
+    if (this.mode === 'tara') return 0;
+    const st = Tara.stringOf({ midi: m }), l = (this.tunS || {})[st];
+    return this.baseC(m) + (l && l.length >= 3 ? med(l) : this.tunMed || 0);
+  },
+  fq(m) { return 440 * Math.pow(2, (m - 69) / 12 + this.offC(m) / 1200); },
   harm(spec, midi, binHz) {
     let s = 0;
-    for (let h = 1; h <= 5; h++) { const b = 440 * Math.pow(2, (midi - 69) / 12) * h / binHz; if (b >= spec.length - 2) break; const k = Math.round(b); s += Math.max(spec[k - 1] || 0, spec[k], spec[k + 1] || 0) * Math.pow(0.8, h - 1); }
+    for (let h = 1; h <= 5; h++) { const b = this.fq(midi) * h / binHz; if (b >= spec.length - 2) break; const k = Math.round(b); s += Math.max(spec[k - 1] || 0, spec[k], spec[k + 1] || 0) * Math.pow(0.8, h - 1); }
     return s;
   },
   /* giudica un attacco: quali note sento? */
@@ -719,7 +733,7 @@ const Live = {
   band(pre, post, m, harm) {
     const binHz = this.sr / this.anL.fftSize; let snr = -99, rise = -99;
     for (const h of harm || [1, 2, 3, 4]) {
-      const b = Math.round(440 * Math.pow(2, (m - 69) / 12) * h / binHz); if (b >= post.length - 2) break;
+      const b = Math.round(this.fq(m) * h / binHz); if (b >= post.length - 2) break;
       let a = 0, k0 = b; for (let k = b - 1; k <= b + 1; k++) if (post[k] > a) { a = post[k]; k0 = k; }
       const s = 20 * Math.log10(a / (this.nfL[k0] || 1e-7));
       const r = 20 * Math.log10(a / (Math.max(pre[k0 - 1], pre[k0], pre[k0 + 1]) || 1e-7));
@@ -735,14 +749,14 @@ const Live = {
     const d = k => 20 * Math.log10((post[k] || 1e-9) / (this.nfL[k] || 1e-7));
     const kLo = Math.ceil(lo / binHz), kHi = Math.floor(hi / binHz);
     const near = new Uint8Array(kHi + 2);
-    for (const e of exp) { const f = 440 * Math.pow(2, (e - 69) / 12); for (let h = 1; f * h < hi; h++) { const c = f * h / binHz, w = Math.max(2, Math.ceil(c * 0.03)); for (let k = Math.max(0, Math.floor(c - w)); k <= Math.min(kHi, Math.ceil(c + w)); k++) near[k] = 1; } }
+    for (const e of exp) { const f = this.fq(e); for (let h = 1; f * h < hi; h++) { const c = f * h / binHz, w = Math.max(2, Math.ceil(c * 0.03)); for (let k = Math.max(0, Math.floor(c - w)); k <= Math.min(kHi, Math.ceil(c + w)); k++) near[k] = 1; } }
     const fra = []; for (let k = kLo; k <= kHi; k++) if (!near[k]) fra.push(d(k));
     fra.sort((a, b) => a - b); const B = fra.length ? fra[Math.floor(fra.length * 0.75)] : 0; // il 75° percentile fra le armoniche
     // quanto è cresciuto lo spettro fra le armoniche (un colpo alza tutto: la nota deve crescere di più)
     let rB = 0; if (pre) { const r = []; for (let k = kLo; k <= kHi; k += 2) if (!near[k]) r.push(20 * Math.log10((post[k] || 1e-9) / (pre[k] || 1e-9))); r.sort((a, b) => a - b); rB = r.length ? r[Math.floor(r.length / 2)] : 0; }
-    const f0 = 440 * Math.pow(2, (m - 69) / 12); let cnt = 0, best = -99, lowOk = false;
+    const f0 = this.fq(m); let cnt = 0, best = -99, lowOk = false;
     for (let h = 1; h <= 8 && f0 * h < hi; h++) {
-      const c = f0 * h / binHz, w = Math.max(1, Math.round(c * 0.015)); let k0 = Math.round(c), a = 0;
+      const c = f0 * h / binHz, w = Math.max(1, Math.round(c * 0.02)); let k0 = Math.round(c), a = 0;
       for (let k = Math.round(c) - w; k <= Math.round(c) + w; k++) if (post[k] > a) { a = post[k]; k0 = k; }
       // picco locale: più alto dei vicini a ±3 bin
       const loc = a > (post[k0 - 3] || 0) * 1.6 && a > (post[k0 + 3] || 0) * 1.6;
@@ -752,23 +766,57 @@ const Live = {
     }
     return { cnt, contrast: Math.round(best), ok: cnt >= 2 && lowOk, rB: Math.round(rB) };
   },
+  /* scomposizione dell'energia NUOVA (dopo − prima) in "pettini" di armoniche delle note candidate (NNLS, aggiornamenti moltiplicativi).
+     Le note che risuonano già non crescono e spariscono da sole; voce e rumori si spiegano male con i pettini. Calcolata una volta per attacco. */
+  scomponi(pre, post) {
+    if (this._sc && this._sc.post === post && this._sc.pos === this.pos) return this._sc;
+    const binHz = this.sr / this.anL.fftSize, kLo = Math.ceil(60 / binHz), kHi = Math.floor(3000 / binHz), K = kHi - kLo + 1;
+    const x = new Float64Array(K); let xx = 0;
+    for (let k = 0; k < K; k++) { const v = Math.max(0, post[k + kLo] - pre[k + kLo]); x[k] = v; xx += v * v; }
+    const cands = [];
+    for (let i = Math.max(0, this.pos - 3); i <= Math.min(this.groups.length - 1, this.pos + 10); i++) for (const n of this.groups[i].notes) for (const d of [0, -1, 1, -2, 2]) { const z = n.midi + d; if (z >= 38 && z <= 90 && !cands.includes(z)) cands.push(z); }
+    const T = cands.map(m => {
+      const f0 = this.fq(m), t = new Float64Array(K); let nn = 0;
+      for (let h = 1; h <= 16 && f0 * h < 3000; h++) {
+        const c = f0 * h / binHz - kLo, sg = 1.3 + c * 0.003, w = Math.pow(h, -0.6);
+        for (let k = Math.max(0, Math.floor(c - 3 * sg)); k <= Math.min(K - 1, Math.ceil(c + 3 * sg)); k++) t[k] += w * Math.exp(-0.5 * ((k - c) / sg) ** 2);
+      }
+      for (let k = 0; k < K; k++) nn += t[k] * t[k]; nn = Math.sqrt(nn) || 1; for (let k = 0; k < K; k++) t[k] /= nn; return t;
+    });
+    const C = cands.length, a = new Float64Array(C).fill(Math.sqrt(xx / C) || 1e-9), Tx = new Float64Array(C), G = [];
+    for (let i = 0; i < C; i++) { let s = 0; for (let k = 0; k < K; k++) s += T[i][k] * x[k]; Tx[i] = Math.max(0, s); }
+    for (let i = 0; i < C; i++) { G[i] = new Float64Array(C); for (let j = 0; j <= i; j++) { let s = 0; const ti = T[i], tj = T[j]; for (let k = 0; k < K; k++) s += ti[k] * tj[k]; G[i][j] = s; G[j] && (G[j][i] = s); } }
+    for (let i = 0; i < C; i++) for (let j = i + 1; j < C; j++) G[i][j] = G[j][i];
+    for (let it = 0; it < 80; it++) for (let i = 0; i < C; i++) { let d = 0; for (let j = 0; j < C; j++) d += G[i][j] * a[j]; a[i] *= Tx[i] / (d + 1e-12); }
+    let rr = 0; for (let k = 0; k < K; k++) { let y = 0; for (let i = 0; i < C; i++) y += a[i] * T[i][k]; rr += (x[k] - y) ** 2; }
+    const share = {}; for (let i = 0; i < C; i++) share[cands[i]] = a[i] * a[i] / (xx || 1e-12);
+    this._sc = { post, pos: this.pos, share, fit: 1 - rr / (xx || 1e-12), energia: 10 * Math.log10(xx + 1e-20) };
+    return this._sc;
+  },
   judge(pre, post, g, mid) {
     const binHz = this.sr / this.anL.fftSize, sens = this.sens;
     const flux = post.map((v, i) => Math.max(0, v - pre[i] * 0.9));
     const S = {}, F = {}, P = {}; let mS = 0, mF = 0, mP = 0;
     for (let m = 40; m <= 88; m++) { S[m] = this.harm(post, m, binHz); F[m] = this.harm(flux, m, binHz); P[m] = this.harm(pre, m, binHz); mS = Math.max(mS, S[m]); mF = Math.max(mF, F[m]); mP = Math.max(mP, P[m]); }
-    const exp = g.notes.map(n => n.midi);
+    const exp = g.notes.map(n => n.midi), pg = this.groups[g.i - 1];
+    // note che probabilmente risuonano ancora (le ultime 6 e le prossime 2): le loro armoniche non sono "rumore"
+    const ctx = exp.slice(); for (let i = Math.max(0, (g.i || 0) - 6); i <= Math.min(this.groups.length - 1, (g.i || 0) + 2); i++) for (const n of this.groups[i].notes) if (!ctx.includes(n.midi)) ctx.push(n.midi);
     let present = 0, wrong = null, wrongV = 0;
     for (const nn of g.notes) {
       const m = nn.midi, th = this.mode === 'tara' ? { snr: SENS.alta.snr, harm: [1, 2, 3, 4] } : Tara.forNote(nn, this.sensName);
       const ringing = P[m] / (mP || 1) > 0.3 && mP > mS * 0.15;
       const p = ringing ? F[m] / (mF || 1) : Math.max(0.8 * S[m] / (mS || 1), F[m] / (mF || 1));
-      const bd = this.band(pre, post, m, th.harm), tn = this.tonal(post, m, exp, this.tonNeed(), pre);
-      const tu = tn.ok ? this.tunOk(nn, post, mid) : { ok: false, cents: null, drift: null };
-      if (tn.ok && tu.ok) { const sp = this.spiegato(pre, post, exp); tu.picco = sp.f; if (!sp.ok) tu.ok = false; }
-      this.lastBand = { m, ...bd, need: th.snr, ton: tn, tun: tu };
-      if (p >= 0.33 && bd.snr >= th.snr && bd.rise >= sens.rise && tn.ok && tu.ok) present++;
-      for (let d = -3; d <= 3; d++) { const z = m + d; if (!d || exp.includes(z) || z < 40 || z > 88) continue; const v = F[z] / (mF || 1); if (v > wrongV && v > 0.6 && v > p * 1.6 && S[z] / (mS || 1) > 0.5 && S[z] > S[m] * 1.2 && this.band(pre, post, z).snr >= th.snr + 6 && this.tonal(post, z, [z], this.tonNeed() + 3).ok) { wrongV = v; wrong = z; } }
+      const bd = this.band(pre, post, m, th.harm);
+      // la decisione: quanta parte dell'energia nuova spiega questa nota (scomposizione in pettini di armoniche)
+      const sc = this.scomponi(pre, post), sh = sc.share[m] || 0, mx = Math.max(...Object.values(sc.share));
+      const shNeed = this.mode === 'tara' ? 0.1 : { bassa: 0.18, media: 0.12, alta: 0.08 }[this.sensName] || 0.12;
+      const nm = { ok: sh >= shNeed && sh >= 0.45 * mx && sc.fit >= 0.3, sh: +sh.toFixed(2), fit: +sc.fit.toFixed(2), top: Object.entries(sc.share).sort((u, v) => v[1] - u[1]).slice(0, 3).map(([z, v]) => z + ':' + v.toFixed(2)).join(' ') };
+      const tu = nm.ok ? this.tunOk(nn, post) : { ok: false, cents: null };
+      const tn = { ok: nm.ok, cnt: Math.round(sh * 100), contrast: Math.round(sc.fit * 100) };
+      this.lastBand = { m, ...bd, need: th.snr, ton: tn, tun: tu, nmf: nm };
+      if (bd.snr >= th.snr && nm.ok && tu.ok) present++;
+      // nota sbagliata: un semitono o due accanto spiega molta più energia della nota attesa
+      for (const d of [-2, -1, 1, 2]) { const z = m + d; if (exp.includes(z)) continue; const v = sc.share[z] || 0; if (v > wrongV && v >= 0.3 && v >= 2 * sh && v >= 0.8 * mx && sc.fit >= 0.4) { wrongV = v; wrong = z; } }
     }
     const need = exp.length === 1 ? 1 : Math.ceil(exp.length / 2);
     return { ok: present >= need, wrong };
@@ -776,7 +824,7 @@ const Live = {
   /* intonazione: di quanti cents l'armonica più forte (fra la 1ª e la 4ª, sopra 150 Hz) sta dalla nota attesa.
      Una corda pizzicata è intonata e ferma; una voce scivola e quasi mai cade giusta sulla nota. */
   pitch(spec, m, h0) {
-    const binHz = this.sr / this.anL.fftSize, f0 = 440 * Math.pow(2, (m - 69) / 12), L = k => 20 * Math.log10((spec[k] || 1e-9));
+    const binHz = this.sr / this.anL.fftSize, f0 = this.fq(m), L = k => 20 * Math.log10((spec[k] || 1e-9));
     let best = null;
     for (let h = 1; h <= 4; h++) {
       if (h0 && h !== h0) continue; if (!h0 && f0 * h < 150 && h < 4) continue;
@@ -788,12 +836,21 @@ const Live = {
     }
     return best;
   },
-  tunOk(nn, post, mid) {
-    const pn = this.pitch(post, nn.midi); if (!pn) return { ok: false, cents: null, drift: null };
-    const pm = mid ? this.pitch(mid, nn.midi, pn.h) : null, drift = pm ? Math.abs(pn.cents - pm.cents) : mid ? 99 : null;
-    const t = Tara.get(), c = t && t.corde[Tara.stringOf(nn)], off = this.mode === 'tara' ? 0 : (c && c.cents) || 0;
-    const tol = this.mode === 'tara' ? 60 : { bassa: 25, media: 35, alta: 45 }[this.sensName] || 35;
-    return { ok: Math.abs(pn.cents - off) <= tol && (drift == null || drift <= 12), cents: Math.round(pn.cents - off), drift: drift == null ? null : Math.round(drift) };
+  // impara l'accordatura solo dalle note confermate (scarto rispetto alla taratura, per corda)
+  impara(m, cents) {
+    if (this.mode === 'tara' || cents == null || Math.abs(cents) > 60) return;
+    const r = cents + this.offC(m) - this.baseC(m), st = Tara.stringOf({ midi: m });
+    this.tun.push(r); if (this.tun.length > 25) this.tun.shift(); this.tunMed = this.tun.length >= 3 ? med(this.tun) : 0;
+    const l = (this.tunS[st] = this.tunS[st] || []); l.push(r); if (l.length > 9) l.shift();
+  },
+  tunOk(nn, post) {
+    // pitch() misura già rispetto all'accordatura stimata: qui conta solo lo scarto residuo
+    const off = this.offC(nn.midi), pn = this.pitch(post, nn.midi); if (!pn) return { ok: false, cents: null };
+    const learned = this.mode !== 'tara' && this.tun.length >= 3;
+    const tol = (this.mode === 'tara' ? 60 : { bassa: 35, media: 40, alta: 50 }[this.sensName] || 40) + (this.mode !== 'tara' && !learned ? 15 : 0);
+    const ok = Math.abs(pn.cents) <= tol;
+    this.accordatura = Math.round(off);
+    return { ok, cents: Math.round(pn.cents) };
   },
   /* il picco più forte fra quelli appena cresciuti deve essere un'armonica di una nota attesa:
      una voce o un'altra nota che "toccano" qualche armonica giusta hanno comunque il loro picco principale altrove.
@@ -809,7 +866,7 @@ const Live = {
     }
     if (kb < 0) return { ok: true, f: null };
     const f = kb * binHz;
-    const ok = exp.some(e => { const f0 = 440 * Math.pow(2, (e - 69) / 12), h = Math.round(f / f0); return h >= 1 && h <= 40 && Math.abs(f - h * f0) <= Math.max(1.5 * binHz, Math.min(h * f0 * 0.03, f0 * 0.25)); });
+    const ok = exp.some(e => { const f0 = this.fq(e), h = Math.round(f / f0); return h >= 1 && h <= 40 && Math.abs(f - h * f0) <= Math.max(1.5 * binHz, Math.min(h * f0 * 0.03, f0 * 0.25)); });
     return { ok, f: Math.round(f) };
   },
   tonNeed() { return { bassa: 15, media: 11, alta: 8 }[this.sensName] || 11; },
@@ -826,6 +883,12 @@ const Live = {
     const nb = Math.min(this.fS.length, Math.round(5000 / (this.sr / this.anS.fftSize)));
     let pw = 0; for (let i = 2; i < nb; i++) pw += Math.pow(10, Math.max(-140, this.fS[i]) / 10);
     const lev = 10 * Math.log10(pw + 1e-14);
+    // silenzio "digitale" (zeri esatti): non è la stanza, è il telefono che ha tolto il microfono
+    if (this.fS[3] === -Infinity && this.fS[40] === -Infinity && this.fS[100] === -Infinity) {
+      if (this.zeroDa == null) this.zeroDa = now;
+      else if (now - this.zeroDa > 1 && !this.zeroAvviso) { this.zeroAvviso = true; avviso('Il telefono ha tolto il microfono a Corde (schermo spento o app in secondo piano). Tieni Corde aperta e lo schermo acceso, poi ricomincia.'); logProblema('microfono muto (zeri)', Math.round(now - this.tStart) + ' s'); this.log.push({ t: +(now - this.tStart).toFixed(2), via: 'microfono muto' }); }
+      return;
+    } else if (this.zeroDa != null) { this.zeroDa = null; this.zeroAvviso = false; avvisoOff(); this.wakeOn(); }
     this.levHist.push({ t: now, lev }); while (this.levHist.length && now - this.levHist[0].t > 0.3) this.levHist.shift();
     const pct = v => Math.max(0, Math.min(100, (v + 90) * 1.25));
     $('liveLvl').style.width = pct(lev) + '%';
@@ -863,6 +926,10 @@ const Live = {
       Studio.active();
     }
     if (this.conf) this.verifica(big(), now, false);
+    if (this.evConf && now - this.evConf.at >= 0.14) {
+      const e = this.evConf, p = this.pitch(big(), e.m, e.h); this.evConf = null;
+      if (p && Math.abs(p.cents - e.cents) <= 25 && p.a > e.a * 0.18) { this.ev.push({ t: e.t, n: e.n }); if (this.ev.length > 5) this.ev.shift(); }
+    }
     // giudica gli attacchi dopo 110 ms
     while (this.pending.length && now - this.pending[0].t >= 0.11) { const o = this.pending.shift(), r = this.ring.find(r => r.t >= o.t + 0.05); this.onset(o, big(), r && now - r.t >= 0.04 ? lin(r.db) : null); }
     // 4) rete di sicurezza (al tuo passo e taratura): se l'attacco mi è sfuggito ma la nota attesa ora c'è
@@ -870,11 +937,14 @@ const Live = {
     if ((this.mode === 'aspetta' || this.mode === 'tara') && this.nt % 5 === 0 && !this.pending.length && !this.conf && now - (this.acceptedAt || 0) > 0.25 && now - this.lastOn > 0.15 && pk > this.nfLev + this.sens.lev) {
       const g = this.groups[this.pos], old = this.ring.find(r => r.t >= now - 0.2);
       if (g && old && now - old.t > 0.15 && old.t >= (this.acceptedAt || 0) + 0.2) { // il confronto parte da dopo la nota precedente
-        const pre = lin(old.db), post = big(), nn = g.notes[g.notes.length > 1 ? 1 : 0];
-        const th = this.mode === 'tara' ? { snr: SENS.alta.snr, harm: [1, 2, 3, 4] } : Tara.forNote(nn, this.sensName);
-        const bd = this.band(pre, post, nn.midi, th.harm);
-        const r = this.ring.find(r => r.t >= now - 0.06), mid = r && now - r.t >= 0.04 ? lin(r.db) : null;
-        if (bd.rise >= 6 && bd.snr >= th.snr && this.judge(pre, post, g, mid).ok) { this.lastOn = now; this.onset({ t: now, pre, lev: lev - this.nfLev, via: 'presenza' }, post, mid); }
+        const pre = lin(old.db), post = big(), r = this.ring.find(r => r.t >= now - 0.06), mid = r && now - r.t >= 0.04 ? lin(r.db) : null;
+        // se la nota attesa è una ripetizione (facile da perdere), guardo anche quella dopo
+        const pg = this.groups[this.pos - 1], rip = pg && g.notes.every(n => pg.notes.some(z => z.midi === n.midi));
+        for (const cg of rip && this.groups[this.pos + 1] ? [g, this.groups[this.pos + 1]] : [g]) {
+          const nn = cg.notes[cg.notes.length > 1 ? 1 : 0], th = this.mode === 'tara' ? { snr: SENS.alta.snr, harm: [1, 2, 3, 4] } : Tara.forNote(nn, this.sensName);
+          const bd = this.band(pre, post, nn.midi, th.harm);
+          if (bd.rise >= 6 && bd.snr >= th.snr && this.judge(pre, post, cg, mid).ok) { this.lastOn = now; this.onset({ t: now, pre, lev: lev - this.nfLev, via: 'presenza' }, post, mid); break; }
+        }
       }
     }
     if (this.mode === 'tempo') this.clock(now);
@@ -882,8 +952,13 @@ const Live = {
   },
   onset(o, post, mid) {
     this.lastBand = null;
-    const dbg = () => { const b = this.lastBand; if (b) $('liveDbg').textContent = `ultimo attacco: ${C.noteName(b.m)} ${!b.ton.ok ? 'non è una nota' : b.tun && !b.tun.ok ? 'stonata o instabile (voce?)' : b.snr >= b.need ? 'sentita' : 'debole'} (+${Math.round(b.snr)} dB sul rumore, ${b.ton.cnt} armoniche nette) · calcolo ${(this.calc || 0).toFixed(1)} ms`; };
-    setTimeout(() => { dbg(); const b = this.lastBand; this.log.push({ t: +(o.t - this.tStart).toFixed(2), pos: this.pos, via: o.via || 'attacco', lev: Math.round(o.lev), ...(b ? { m: b.m, snr: Math.round(b.snr), rise: Math.round(b.rise), need: b.need, ton: b.ton, tun: b.tun } : {}) }); window.__live = this.log; }, 0);
+    try { this.onsetCore(o, post, mid); } finally {
+      const b = this.lastBand;
+      if (b) $('liveDbg').textContent = `ultimo attacco: ${C.noteName(b.m)} ${!b.ton.ok ? 'non è una nota' : b.tun && !b.tun.ok ? 'stonata o instabile (voce?)' : b.snr >= b.need ? 'sentita' : 'debole'} (+${Math.round(b.snr)} dB sul rumore, ${b.ton.cnt} armoniche nette) · calcolo ${(this.calc || 0).toFixed(1)} ms`;
+      this.log.push({ t: +(o.t - this.tStart).toFixed(2), pos: this.pos, via: o.via || 'attacco', lev: Math.round(o.lev), ...(b ? { m: b.m, snr: Math.round(b.snr), rise: Math.round(b.rise), need: b.need, ton: b.ton, tun: b.tun, nmf: b.nmf } : {}) }); window.__live = this.log;
+    }
+  },
+  onsetCore(o, post, mid) {
     if (this.mode === 'tara') {
       const g = this.groups[this.pos]; if (!g) return;
       if (o.t < (this.acceptedAt || 0) + 0.3) return;
@@ -894,10 +969,60 @@ const Live = {
     if (this.mode === 'aspetta') {
       const g = this.groups[this.pos]; if (!g) return;
       if (o.t < (this.acceptedAt || 0) + 0.16) return; // coda dell'attacco appena accettato
+      { // le note che sento davvero in questo attacco, a prescindere da cosa mi aspetto (per il riaggancio)
+        const sc = this.scomponi(o.pre, post), mx = Math.max(...Object.values(sc.share)), need = { bassa: 0.18, media: 0.12, alta: 0.08 }[this.sensName] || 0.12;
+        const n = sc.fit >= 0.3 ? Object.entries(sc.share).filter(([, v]) => v >= need && v >= 0.45 * mx).map(([z]) => +z) : [];
+        // entra nella memoria del riaggancio solo se 0,14 s dopo ha ancora lo stesso tono (niente voci)
+        if (n.length) { const m = n.reduce((a, b) => (sc.share[b] > sc.share[a] ? b : a)), p = this.pitch(post, m); if (p) this.evConf = { t: o.t, n, m, h: p.h, cents: p.cents, a: p.a, at: Audio.ctx.currentTime }; }
+      }
       const j = this.judge(o.pre, post, g, mid);
       const prev = this.groups[this.pos - 1];
-      if (j.ok) this.conferma(o, g, post, () => { this.mark(g, g.tries ? 'fatica' : 'ok'); this.acceptedAt = o.t; this.next(); });
-      else if (j.wrong != null && !(prev && prev.notes.some(n => n.midi === j.wrong) && o.t - (this.acceptedAt || 0) < 0.5)) { g.tries++; g.wrong = j.wrong; this.flash(g); this.show(); }
+      if (j.ok) { this.cand = null; this.conferma(o, g, post, () => { this.miss = 0; this.mark(g, g.tries ? 'fatica' : 'ok'); this.acceptedAt = o.t; this.next(); }); return; }
+      // 1) ordine libero dentro lo stesso tempo (es. terzine a-m-i invece di a-i-m) e note ripetute "inghiottite"
+      this.miss = (this.miss || 0) + 1;
+      for (let i = this.pos + 1; i <= this.pos + 3 && i < this.groups.length; i++) {
+        const h = this.groups[i]; if (h.done) continue;
+        const salto = this.groups.slice(this.pos, i).filter(x => !x.done);
+        const stessoTempo = h.q - g.q < 1 && i <= this.pos + 2;
+        const ripetute = salto.every(x => { const y = this.groups[x.i - 1]; return y && x.notes.every(n => y.notes.some(z => z.midi === n.midi)); });
+        if (!stessoTempo && !ripetute) continue;
+        if (this.judge(o.pre, post, h, mid).ok) {
+          this.conferma(o, h, post, () => {
+            this.miss = 0; this.mark(h, 'ok'); this.acceptedAt = o.t;
+            if (!stessoTempo) { for (const x of salto) if (!x.done) this.mark(x, 'fatica'); this.pos = i; this.next(); }
+            else this.show();
+          }); return;
+        }
+      }
+      // 2) riaggancio: allineo le ultime note sentite (dalla scomposizione) con le prossime 12 posizioni dello spartito
+      //    (programmazione dinamica, l'ordine conta). Se almeno 2 combaciano in ordine, l'ultima compresa, ti seguo lì.
+      if (this.miss >= 2 && this.ev.length >= 2) {
+        const E = this.ev.filter(e => o.t - e.t < 6), P = []; if (E.length < 2) E.length = 0;
+        for (let i = this.pos; i <= this.pos + 12 && i < this.groups.length; i++) if (!this.groups[i].done) P.push(i);
+        const nE = E.length, nP = P.length, D = Array.from({ length: nE + 1 }, () => new Array(nP + 1).fill(0));
+        const mt = (e, i) => this.groups[i].notes.some(n => e.n.includes(n.midi));
+        for (let x = 1; x <= nE; x++) for (let y = 1; y <= nP; y++) D[x][y] = Math.max(D[x - 1][y], D[x][y - 1], mt(E[x - 1], P[y - 1]) ? D[x - 1][y - 1] + 1 : 0);
+        let best = -1;
+        // servono 3 note che combaciano, oppure le ultime 2 suonate che sono 2 posizioni consecutive dello spartito
+        if (nE >= 2) for (let y = 1; y <= nP; y++) { // la posizione più vicina: lo spartito si ripete
+          if (!mt(E[nE - 1], P[y - 1])) continue;
+          const k = D[nE - 1][y - 1] + 1, coppia = y >= 2 && mt(E[nE - 2], P[y - 2]);
+          if (k >= 3 || coppia) { best = y; break; }
+        }
+        if (best > 0) {
+          // ricostruisco quali posizioni hanno combaciato, per colorarle giuste
+          const okSet = new Set([P[best - 1]]); let x = nE - 1, y = best - 1;
+          while (x > 0 && y > 0) { if (mt(E[x - 1], P[y - 1]) && D[x][y] === D[x - 1][y - 1] + 1) { okSet.add(P[y - 1]); x--; y--; } else if (D[x - 1][y] >= D[x][y - 1]) x--; else y--; }
+          const target = P[best - 1];
+          if (target > this.pos) {
+            this.conferma(o, this.groups[target], post, () => {
+              for (let k = this.pos; k <= target; k++) { const g2 = this.groups[k]; if (!g2.done) this.mark(g2, okSet.has(k) ? 'ok' : 'manca'); }
+              this.miss = 0; this.acceptedAt = o.t; this.pos = target; this.ev = []; this.next();
+            }); return;
+          }
+        }
+      }
+      if (j.wrong != null && !(prev && prev.notes.some(n => n.midi === j.wrong) && o.t - (this.acceptedAt || 0) < 0.5)) { g.tries++; g.wrong = j.wrong; this.flash(g); this.show(); }
     } else {
       // a tempo: l'attacco va alla nota attesa più vicina, ancora aperta
       const spq = 60 / this.bpm, tq = (o.t - 0.11 * 0 - this.t0) / spq;
@@ -915,7 +1040,7 @@ const Live = {
     const nn = g.notes.reduce((a, b) => b.midi > a.midi ? b : a), p = this.pitch(post, nn.midi);
     if (!p) { ok(); return; }
     // controllo l'armonica più forte e anche la più bassa sopra 150 Hz (la "base" della nota): devono restare ferme tutte e due
-    const f0 = 440 * Math.pow(2, (nn.midi - 69) / 12), hb = f0 >= 150 ? 1 : f0 * 2 >= 150 ? 2 : f0 * 3 >= 150 ? 3 : 4;
+    const f0 = this.fq(nn.midi), hb = f0 >= 150 ? 1 : f0 * 2 >= 150 ? 2 : f0 * 3 >= 150 ? 3 : 4;
     const hs = [{ h: p.h, cents: p.cents, a: p.a }];
     if (hb !== p.h) { const q = this.pitch(post, nn.midi, hb); hs.push(q ? { h: hb, cents: q.cents, a: q.a } : { h: hb, cents: null }); }
     this.conf = { o, g, m: nn.midi, hs, at: Audio.ctx.currentTime, ok };
@@ -931,11 +1056,11 @@ const Live = {
     }
     const tenuta = now - c.at < 0.05 || (!sparita && peggio <= 25);
     const r = this.log.slice().reverse().find(x => x.t === +(c.o.t - this.tStart).toFixed(2)); if (r) r.conferma = sparita ? 'sparita' : Math.round(peggio);
-    if (tenuta) c.ok();
+    if (tenuta) { this.impara(c.m, c.hs[0].cents); c.ok(); }
     else { $('liveDbg').textContent = `ultimo attacco: ${C.noteName(c.m)} non confermata (il tono ${sparita ? 'non è rimasto' : 'si è spostato di ' + Math.round(peggio) + ' cents'}: voce o rumore?)`; this.flash(c.g); }
   },
   next() {
-    this.pos++;
+    this.pos++; while (this.pos < this.groups.length && this.groups[this.pos].done) this.pos++;
     if (this.pos >= this.groups.length) { this.show(); setTimeout(() => this.stop(), 400); return; }
     this.cursorTo(this.pos); this.show();
   },
@@ -1196,5 +1321,6 @@ function statusText() { return Store.mode === 'claude' ? 'Archivio: claude.ai' :
   route();
   if ('serviceWorker' in navigator && !inClaude() && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
-addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') Studio.savePractice(); });
+addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') Studio.savePractice(); else if (Live.on) Live.wakeOn(); });
+window.__Live = Live; window.__Audio = Audio;
 }
