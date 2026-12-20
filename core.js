@@ -757,13 +757,15 @@ function pieces() {
     L.push({ id: 'pd-per-elisa', titolo: 'Per Elisa (tema)', autore: 'L. van Beethoven, arr. semplice', livello: 2, tempo: 60, scopo: 'Il tema famoso: melodia sui cantini, bassi a vuoto sulla 5ª e 6ª corda.', xml: xmlFromSeq('Per Elisa (tema)', seq, { tempo: 60, beats: 3, beatType: 8, pickup: 0.5, composer: 'L. van Beethoven' }) });
   }
   // Romance anonima ("Giochi proibiti", "Spanish Romance"), completa: trascritta dall'edizione di Yuichi Nakatani
-  // (IMSLP, pubblico dominio). Terzine melodia (a) + due voci interne (i, m), basso col pollice. Tolta l'acciaccatura di b. 5.
+  // (IMSLP, pubblico dominio). Terzine melodia (a) + due voci interne, basso col pollice. Tolta l'acciaccatura di b. 5.
+  // Ordine delle terzine come lo suona Danilo: melodia, poi la corda più acuta, poi la più grave (a-m-i);
+  // Nakatani scrive melodia, voce grave, voce acuta (a-i-m).
   {
     const t = 1 / 3, seq = [];
     // bar(melodia [[corda,tasto]x3], voce interna 1, voce interna 2, bassi per tempo [b1, b2, b3] o un basso solo)
     const bar = (mel, i1, i2, bass) => mel.forEach((m, k) => {
       const b = Array.isArray(bass[0]) ? bass[k] : (k === 0 ? bass : null);
-      seq.push(ev(t, ...(b ? [N(b[0], b[1])] : []), N(m[0], m[1]))); seq.push(ev(t, N(i1[0], i1[1]))); seq.push(ev(t, N(i2[0], i2[1])));
+      seq.push(ev(t, ...(b ? [N(b[0], b[1])] : []), N(m[0], m[1]))); seq.push(ev(t, N(i2[0], i2[1]))); seq.push(ev(t, N(i1[0], i1[1])));
     });
     const c1 = (...fr) => fr.map(f => [1, f]);
     const E2 = [6, 0], A2 = [5, 0], B2v = [6, 7], B2 = [5, 2], Fs2 = [6, 2], G3 = [3, 0], B3 = [2, 0];
@@ -787,7 +789,7 @@ function pieces() {
     bar(c1(4, 4, 4), Gs3, B3, B2); bar(c1(4, 5, 2), [3, 2], [2, 4], B2);
     bar(c1(0, 0, 0), Gs3, B3, [[4, 2], [5, 2], [6, 4]]);
     seq.push(ev(3, N(6, 0), N(3, 1), N(2, 0), N(1, 0)));
-    L.push({ id: 'pd-romance', titolo: 'Giochi proibiti — Romance', autore: 'Anonimo (attribuita a Sor), ed. Y. Nakatani', livello: 3, tempo: 60, scopo: 'Terzine a-i-m con la melodia sul cantino, pollice sul basso. Seconda parte in Mi maggiore con barré al VII e al IX.',
+    L.push({ id: 'pd-romance', titolo: 'Giochi proibiti — Romance', autore: 'Anonimo (attribuita a Sor), ed. Y. Nakatani', livello: 3, tempo: 60, scopo: 'Terzine a-m-i (melodia, 2ª corda, 3ª corda) con la melodia sul cantino, pollice sul basso. Seconda parte in Mi maggiore con barré al VII e al IX.',
       xml: xmlFromSeq('Spanish Romance', seq, { tempo: 60, beats: 3, fifths: 1, keys: { 16: 4 }, repeats: [[0, 15], [16, 31]], composer: 'Anonimo' }) });
   }
   return L;
