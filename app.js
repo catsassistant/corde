@@ -151,7 +151,7 @@ function plan(durata) {
   if (cur) {
     const weak = weakRange(cur);
     steps.push({ min: met, tipo: 'Metodo', id: cur.id, titolo: cur.titolo, range: weak, bpm: weak ? Math.round((cur.bpm || cur.bpmObiettivo || 60) * 0.85) : null,
-      testo: weak ? `Prima le battute ${weak[0] + 1}–${weak[1] + 1}, le più deboli dell'ultima volta, poi tutto il brano.` : (cur.ultima ? `Tutto il brano, punta a ${cur.bpmObiettivo || 60} bpm.` : 'Prima ascoltalo, poi suonalo lento, una sezione alla volta.') });
+      testo: (cur.lezione || cur.origine) && !weak ? (() => { const n = [1, 2, 3, 4].find(k => !(cur.lezione || {})[k]) || 4; return `Lezione guidata: passo ${n} di 4 (${['ascolta', 'al tuo passo', 'col metronomo lento', 'a velocità'][n - 1]}).`; })() : weak ? `Prima le battute ${weak[0] + 1}–${weak[1] + 1}, le più deboli dell'ultima volta, poi tutto il brano.` : (cur.ultima ? `Tutto il brano, punta a ${cur.bpmObiettivo || 60} bpm.` : 'Prima ascoltalo, poi suonalo lento, una sezione alla volta.') });
   } else steps.push({ min: met, tipo: 'Metodo', titolo: 'Carica il metodo', testo: 'Carica le lezioni del Carulli o dell\'Aguado nella sezione Brani: da lì preparo il percorso.', link: '#brani' });
   // repertorio: quello in scadenza, altrimenti il più vecchio
   const reps = S.brani.filter(b => b.categoria === 'repertorio' && !b.id.startsWith('pd-'));
@@ -317,6 +317,7 @@ const Studio = {
       if (this.id !== id) return;
       C.assignFrets(this.score.notes); this.xmlTab = null;
       this.posiz = C.posizioni(this.score);
+      Lezione.mostra();
       const nm = this.score.measures.length;
       $('da').max = $('a').max = nm; $('da').value = 1; $('a').value = nm;
       const bpm = Math.round(this.item.bpm || (ex ? ex.tempo : Math.min(this.score.tempo || 60, 72)));
@@ -407,7 +408,7 @@ const Studio = {
     if (solo || $('clickOn').checked) for (let q = -pre / spq, i = 0; q < played.totalQ - 1e-6; q += beatQ, i++) C.click(out, sr, pre + q * spq, Math.abs(((q + 1e3 * this.score.beats) % (this.score.beats * 4 / this.score.beatType))) < 1e-6);
     this.playing = true; $('play').textContent = '❚❚ Pausa';
     if (solo) { $('soloPanel').classList.remove('hide'); $('soloVoto').classList.add('hide'); $('soloPos').dataset.k = ''; this.soloBpm = bpm; }
-    Audio.play(out, sr, () => { this.playing = false; $('play').textContent = '▶ Ascolta'; this.cursorHide(); if (this.solo) this.soloEnd(); else if ($('loop').checked) this.play(); });
+    Audio.play(out, sr, () => { this.playing = false; $('play').textContent = '▶ Ascolta'; this.cursorHide(); if (this.solo) this.soloEnd(); else { Lezione.ascoltato(); if ($('loop').checked) this.play(); } });
     this.cursorRun(played, pre, spq);
     if (solo) this.soloRun(played, pre, spq);
   },
@@ -441,6 +442,7 @@ const Studio = {
     await Store.set('sessioni/' + mk, month); S.sess[mk] = month;
     toast(ok ? (reached ? 'Segnato: pulita a velocità piena.' : `Segnato. Prossima volta prova a ${Math.min(target, bpm + 4)} bpm.`) : 'Segnato da rifare: domani lo ritrovi nel piano.');
     $('soloPanel').classList.add('hide');
+    if (ok) { try { await Lezione.fatto(bpm); } catch (e) { console.warn('lezione', e.message); } }
   },
   stopAll() { if (this.solo && this.playing) { this.playing = false; Audio.stop(); this.cursorHide(); this.soloEnd(); return; } this.playing = false; Audio.stop(); $('play').textContent = '▶ Ascolta'; this.cursorHide(); if (this.raf) cancelAnimationFrame(this.raf); },
   cursorHide() { try { this.osmd && this.osmd.cursor.hide(); } catch {} },
@@ -623,6 +625,7 @@ const Studio = {
     month.voci[month.voci.length - 1].quando = localStamp();
     await Store.set('sessioni/' + mk, month); S.sess[mk] = month;
     if (reached && (doc.riusciteDiFila || 0) >= 2 && doc.categoria === 'metodo') toast('Due prove pulite a velocità: puoi segnarlo come imparato in "Modifica".', 6000);
+    try { await Lezione.risultato(res); } catch (e) { console.warn('lezione', e.message); }
   },
   /* ----- tempo di studio ----- */
   active() { this.lastActive = Date.now(); },
@@ -1426,6 +1429,80 @@ function autoCorr(b, sr) {
   return sr / (bl + (isFinite(sh) ? sh : 0));
 }
 
+/* ---------------- Lezione del metodo: scopo, mappa delle note, 4 passi che si spuntano da soli ---------------- */
+const NOMI = ['Do', 'Do#', 'Re', 'Re#', 'Mi', 'Fa', 'Fa#', 'Sol', 'Sol#', 'La', 'Sib', 'Si'];
+const Lezione = {
+  attiva() { const it = Studio.item; return !!(it && it.categoria === 'metodo' && Studio.score); },
+  target() { return Studio.item.bpmObiettivo || 60; },
+  lento() { return Math.max(30, Math.round(this.target() * 0.7)); },
+  passi() {
+    const mic = !inClaude() && navigator.mediaDevices && navigator.mediaDevices.getUserMedia;
+    return [
+      { n: 1, tx: `Ascoltala lenta (${this.lento()} bpm) seguendo lo spartito, e guarda sulla mappa dove stanno le note.`, btn: 'Ascolta', go: () => { this.bpm(this.lento()); Studio.play(); } },
+      { n: 2, tx: mic ? 'Suonala al tuo passo: l\'app aspetta ogni nota. Supera l\'80% di note giuste.' : 'Suonala al tuo passo, senza metronomo, finché non esce pulita.', btn: mic ? 'Al tuo passo' : 'Fatto', go: () => mic ? this.live('aspetta') : this.fatto(0) },
+      { n: 3, tx: `Col metronomo, lenta (${this.lento()} bpm): 80% di note giuste a tempo.`, btn: mic ? 'Col metronomo' : 'Suono io', go: () => { this.bpm(this.lento()); mic ? this.live('tempo') : Studio.play(true); } },
+      { n: 4, tx: `A velocità (${this.target()} bpm): 90% di note giuste. Così la lezione è superata.`, btn: mic ? 'A velocità' : 'Suono io', go: () => { this.bpm(this.target()); mic ? this.live('tempo') : Studio.play(true); } }];
+  },
+  bpm(v) { $('bpm').value = v; $('bpmLab').textContent = v; },
+  live(m) { $('liveMode').value = m; Live.start(); },
+  stato() { return (brano(Studio.id) || {}).lezione || {}; },
+  mostra() {
+    const card = $('lezCard'); if (!this.attiva()) { card.classList.add('hide'); return; }
+    const it = Studio.item, sc = Studio.score, ns = sc.notes;
+    card.classList.remove('hide');
+    $('lezTitolo').textContent = `Lezione ${it.ordine || ''} · ${it.titolo.replace(/^.*?\d+\s*[-–·]\s*/, '')}`.replace('  ', ' ');
+    // scopo: quello del metodo se c'è, altrimenti lo ricavo dallo spartito
+    const lo = ns.reduce((a, b) => b.midi < a.midi ? b : a), hi = ns.reduce((a, b) => b.midi > a.midi ? b : a);
+    const corde = [...new Set(ns.map(n => n.string).filter(Boolean))].sort(), tasti = ns.map(n => n.fret).filter(f => f >= 0), maxF = Math.max(0, ...tasti);
+    const insieme = ns.some((n, i) => i && Math.abs(ns[i - 1].startQ - n.startQ) < 1e-6);
+    const pc = ns.map(n => n.midi), passi = pc.slice(1).map((m, i) => Math.abs(m - pc[i])), scala = !insieme && passi.filter(d => d <= 2).length >= passi.length * 0.8;
+    $('lezScopo').textContent = it.scopo || `${scala ? 'Una scala' : insieme ? 'Note singole e note insieme' : 'Una melodia'} in ${sc.beats}/${sc.beatType}: ${sc.measures.length} battute, da ${NOMI[lo.midi % 12]} a ${NOMI[hi.midi % 12]}, ${maxF <= 4 ? 'in prima posizione' : 'fino al ' + maxF + '° tasto'}, sulle corde ${corde.join(', ')}.`;
+    const cons = (it.consigli && it.consigli.length) ? it.consigli : [
+      maxF <= 4 ? 'Mano sinistra: un dito per tasto (indice al 1°, medio al 2°, anulare al 3°), il polpastrello appena dietro la barretta.' : 'Mano sinistra: sposta la mano intera quando cambi posizione, non allungare le dita.',
+      insieme ? 'Mano destra: il pollice sui bassi, indice-medio-anulare sulle corde acute; le note insieme partono insieme.' : 'Mano destra: alterna indice e medio (i-m), mai lo stesso dito due volte di fila.',
+      'Dì il nome di ogni nota mentre la suoni, le prime volte: così la leggi davvero invece di andare a memoria.'];
+    $('lezConsigli').innerHTML = cons.map(c => `<li>${esc(c)}</li>`).join('');
+    const dots = [], seen = new Set(); for (const n of ns) { if (!n.string || n.fret < 0) continue; const k = n.string + ':' + n.fret; if (!seen.has(k)) { seen.add(k); dots.push({ s: n.string, f: n.fret }); } }
+    $('lezMappa').dataset.k = ''; $('lezMappa').innerHTML = `<div class="pcur">${diagramma({ nome: 'mappa', dots }, 1.2)}<span class="small mute">le note della lezione</span></div>`;
+    this.disegna();
+  },
+  disegna() {
+    const st = this.stato(), P = this.passi(), primo = P.find(p => !st[p.n]);
+    $('lezPassi').innerHTML = P.map(p => `<li class="${st[p.n] ? 'fatto' : ''}"><span class="ck">${st[p.n] ? '✓' : p.n}</span><span class="tx">${esc(p.tx)}${st[p.n] ? ` <span class="small mute">(${esc(st[p.n].slice(8, 10) + '/' + st[p.n].slice(5, 7))})</span>` : ''}</span><button class="btn ${p === primo ? 'brass' : ''}" data-p="${p.n}">${esc(p.btn)}</button></li>`).join('');
+    $('lezPassi').querySelectorAll('button').forEach(b => b.onclick = () => { Studio.active(); this.passi()[+b.dataset.p - 1].go(); });
+    const fine = !primo; $('lezFine').classList.toggle('hide', !fine);
+    if (fine) { const nx = this.prossima(); $('lezProssima').classList.toggle('hide', !nx); if (nx) $('lezProssima').href = '#brano-' + nx.id; }
+  },
+  prossima() {
+    const it = Studio.item, M = S.brani.filter(b => b.categoria === 'metodo' && b.id !== Studio.id).sort((a, b) => (a.ordine || 999) - (b.ordine || 999));
+    return M.find(b => (b.ordine || 999) > (it.ordine || 0) && b.stato !== 'imparato') || null;
+  },
+  async segna(n) {
+    if (!this.attiva()) return; const id = Studio.id, old = (await Store.get('brani/' + id)) || {}, lez = { ...(old.lezione || {}) };
+    let nuovo = false; for (let k = 1; k <= n; k++) if (!lez[k]) { lez[k] = dayStr(); nuovo = true; }
+    if (!nuovo) return;
+    const doc = { ...old, lezione: lez }; if (n >= 4) doc.stato = 'imparato'; else if (!doc.stato || doc.stato === 'da iniziare') doc.stato = 'in studio';
+    await Store.set('brani/' + id, doc);
+    const i = S.brani.findIndex(b => b.id === id); if (i >= 0) S.brani[i] = { ...S.brani[i], ...doc }; Studio.item = { ...Studio.item, ...doc };
+    if (Studio.id === id) this.disegna();
+    toast(n >= 4 ? 'Lezione superata! 🎉' : `Passo ${n} fatto.`);
+  },
+  ascoltato() { if (this.attiva() && !this.stato()[1]) this.segna(1); },
+  async risultato(res) {
+    if (!this.attiva() || Studio.range()) return; // vale il brano intero
+    const s = res.summary, bpm = s.bpm || +$('bpm').value;
+    if (s.live === 'aspetta') { if (s.acc >= 0.8) await this.segna(2); return; }
+    if (s.acc >= 0.9 && bpm >= this.target() - 2) await this.segna(4);
+    else if (s.acc >= 0.8 && bpm >= this.lento() - 2) await this.segna(3);
+  },
+  async fatto(bpm) { // autovalutazione (senza microfono)
+    if (!this.attiva() || Studio.range()) return;
+    if (!bpm) return this.segna(2);
+    if (bpm >= this.target() - 2) return this.segna(4);
+    if (bpm >= this.lento() - 2) return this.segna(3);
+  }
+};
+
 /* ---------------- Spartiti dal repo GitHub privato ----------------
    index.json: [{id, titolo, autore, categoria: metodo|repertorio, ordine, bpm, file}]. Il token resta in localStorage, mai nei log. */
 const Repo = {
@@ -1456,7 +1533,7 @@ const Repo = {
           const old = (await Store.get('brani/' + id)) || {};
           const doc = { ...old, titolo: e.titolo || r.score.title || e.file, autore: e.autore || r.score.composer || '', categoria: e.categoria === 'metodo' ? 'metodo' : 'repertorio', ordine: e.ordine ?? null,
             stato: old.stato || 'da iniziare', bpmObiettivo: e.bpm || old.bpmObiettivo || Math.round(r.score.tempo) || 72, tipo: r.kind, aggiunto: old.aggiunto || dayStr(), battute: old.battute || null,
-            note: r.score.notes.length, misure: r.score.measures.length, origine: 'repo', file: e.file };
+            note: r.score.notes.length, misure: r.score.measures.length, origine: 'repo', file: e.file, scopo: e.scopo || old.scopo || '', consigli: Array.isArray(e.consigli) ? e.consigli : (old.consigli || []) };
           await Store.set('brani/' + id, doc); n++;
         } catch (x) { err.push(`${(e && (e.titolo || e.file)) || '?'}: ${x.message || x}`); }
       }
@@ -1494,5 +1571,5 @@ function statusText() { return Store.mode === 'claude' ? 'Archivio: claude.ai' :
   if ('serviceWorker' in navigator && !inClaude() && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
 addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') Studio.savePractice(); else if (Live.on) Live.wakeOn(); });
-window.__Live = Live; window.__Audio = Audio;
+window.__Live = Live; window.__Audio = Audio; window.__Lezione = Lezione; window.__Studio = Studio;
 }
