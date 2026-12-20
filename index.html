@@ -168,6 +168,16 @@ dialog::backdrop{background:#0008}
       <input type="file" id="fileScore" accept=".xml,.musicxml,.mxl,.mid,.midi,application/vnd.recordare.musicxml+xml,audio/midi" multiple hidden>
       <p class="small mute" style="margin:10px auto 0">Hai solo il PDF? Mandalo a Claude nella chat, oppure aprilo in MuseScore (gratis) ed esporta in MusicXML.</p>
     </div>
+    <div class="card" style="margin-top:12px" id="repoCard">
+      <h3>I tuoi spartiti dal repo privato</h3>
+      <p class="small mute">Gli spartiti protetti stanno in un tuo repository GitHub privato (con un file index.json). Qui metti il nome e un token di sola lettura per quel solo repository: restano su questo dispositivo, non vanno da nessun'altra parte.</p>
+      <label class="f"><span>Repository (proprietario/nome)</span><input id="repoNome" placeholder="catsassistant/corde-spartiti" autocomplete="off" spellcheck="false"></label>
+      <label class="f"><span>Token (sola lettura)</span><input id="repoToken" type="password" placeholder="github_pat_…" autocomplete="off" spellcheck="false"></label>
+      <div class="row" style="margin-top:6px"><button class="btn main" id="repoSync">Salva e aggiorna</button><button class="btn" id="repoOblio">Dimentica il token</button></div>
+      <p class="small mute" id="repoStato"></p>
+    </div>
+    <div class="row" style="margin-top:10px"><button class="btn" id="esporta">Esporta la libreria</button><label class="btn" for="fileLib">Importa una libreria</label><input type="file" id="fileLib" accept=".json,application/json" hidden></div>
+    <p class="small mute">Un unico file con i tuoi spartiti, i progressi e lo storico: per spostarli su un altro telefono o computer, o tenerne una copia.</p>
     <div class="row" style="margin-top:16px">
       <label class="f">Mostra<select id="filtro"><option value="tutti">Tutti</option><option value="metodo">Metodo</option><option value="repertorio">Repertorio</option></select></label>
     </div>
@@ -220,6 +230,8 @@ dialog::backdrop{background:#0008}
       <div class="card">
         <h3>Ascolta</h3>
         <div class="row"><button class="btn main" id="play">▶ Ascolta</button><button class="btn" id="stop">■</button></div>
+        <div class="row" style="margin-top:6px"><button class="btn brass" id="playSolo">▶ Suono io, col metronomo</button></div>
+        <p class="small mute" style="margin-top:4px">Senza microfono: lo spartito scorre a tempo, vedi le posizioni e alla fine dici tu com'è andata.</p>
         <label class="f" style="margin-top:8px"><span>Velocità: <b id="bpmLab">60</b> bpm</span><input type="range" id="bpm" min="30" max="180" value="60"></label>
         <label class="row small"><input type="checkbox" id="clickOn" checked> metronomo</label>
       </div>
@@ -260,6 +272,11 @@ dialog::backdrop{background:#0008}
         <div class="progress hide" id="anProg"><i></i></div>
       </div>
     </div>
+    <div class="live hide" id="soloPanel">
+            <div class="row" style="justify-content:space-between;align-items:baseline"><b id="soloBar" style="font-size:20px">–</b><span class="small mute" id="soloInfo"></span></div>
+            <div class="posbox" id="soloPos"></div>
+            <div class="row" id="soloVoto"><button class="btn brass" id="soloOk">Fatto, pulita</button><button class="btn" id="soloRifare">Da rifare</button><button class="btn" id="soloFine">Chiudi</button></div>
+          </div>
     <div class="live hide" id="livePanel">
             <div class="row" style="justify-content:space-between;align-items:baseline"><b id="liveNext" style="font-size:22px">–</b><span class="small mute" id="liveCount"></span></div>
             <div class="meter" style="margin:6px 0;position:relative"><i id="liveLvl"></i><b id="liveSoglia" title="soglia" style="position:absolute;top:0;bottom:0;width:2px;background:var(--ink);left:0"></b></div>

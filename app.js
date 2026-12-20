@@ -393,22 +393,55 @@ const Studio = {
   },
   /* ----- ascolto ----- */
   playing: false,
-  async play() {
+  async play(solo) {
     if (!this.score) return;
-    this.stopAll(); this.active();
+    this.stopAll(); this.active(); this.solo = !!solo;
     const bpm = +$('bpm').value, spq = 60 / bpm, sr = 44100;
     const played = C.expand(this.score, $('ritornelli').checked, this.range());
     const beatQ = this.score.beatType === 8 && this.score.beats % 3 === 0 ? 1.5 : 4 / this.score.beatType;
-    const pre = $('clickOn').checked ? Math.round((this.score.beats * 4 / this.score.beatType) / beatQ) * beatQ * spq : 0.3;
+    const pre = solo || $('clickOn').checked ? Math.round((this.score.beats * 4 / this.score.beatType) / beatQ) * beatQ * spq : 0.3;
     const ev = C.toEvents(played, bpm).map(e => ({ ...e, t: e.t + pre }));
     const total = pre + played.totalQ * spq;
-    const out = C.renderNotes(ev, sr, total);
-    if ($('clickOn').checked) for (let q = -pre / spq, i = 0; q < played.totalQ - 1e-6; q += beatQ, i++) C.click(out, sr, pre + q * spq, Math.abs(((q + 1e3 * this.score.beats) % (this.score.beats * 4 / this.score.beatType))) < 1e-6);
+    const out = solo ? new Float32Array(Math.ceil((total + 0.5) * sr)) : C.renderNotes(ev, sr, total);
+    if (solo || $('clickOn').checked) for (let q = -pre / spq, i = 0; q < played.totalQ - 1e-6; q += beatQ, i++) C.click(out, sr, pre + q * spq, Math.abs(((q + 1e3 * this.score.beats) % (this.score.beats * 4 / this.score.beatType))) < 1e-6);
     this.playing = true; $('play').textContent = '❚❚ Pausa';
-    Audio.play(out, sr, () => { this.playing = false; $('play').textContent = '▶ Ascolta'; this.cursorHide(); if ($('loop').checked) this.play(); });
+    if (solo) { $('soloPanel').classList.remove('hide'); $('soloVoto').classList.add('hide'); $('soloPos').dataset.k = ''; this.soloBpm = bpm; }
+    Audio.play(out, sr, () => { this.playing = false; $('play').textContent = '▶ Ascolta'; this.cursorHide(); if (this.solo) this.soloEnd(); else if ($('loop').checked) this.play(); });
     this.cursorRun(played, pre, spq);
+    if (solo) this.soloRun(played, pre, spq);
   },
-  stopAll() { this.playing = false; Audio.stop(); $('play').textContent = '▶ Ascolta'; this.cursorHide(); if (this.raf) cancelAnimationFrame(this.raf); },
+  // senza microfono: la battuta in corso e la sua posizione, al ritmo del metronomo
+  soloRun(played, pre, spq) {
+    const P = this.posiz, step = () => {
+      if (!this.playing || !this.solo) return;
+      const q = (Audio.now() - pre) / spq; let k = 0;
+      while (k + 1 < played.measures.length && played.measures[k + 1].startQ <= q) k++;
+      const m = played.measures[k].measure, num = this.score.measures[m].number;
+      $('soloBar').textContent = q < 0 ? 'Pronto…' : 'Battuta ' + num;
+      $('soloInfo').textContent = `${this.soloBpm} bpm`;
+      if (P && P[m]) { let nx = null; for (let j = k + 1; j < played.measures.length; j++) { const z = P[played.measures[j].measure]; if (z && z.chiave !== P[m].chiave) { nx = z; break; } } posHtml($('soloPos'), P[m], nx); }
+      this.soloRaf = requestAnimationFrame(step);
+    };
+    this.soloRaf = requestAnimationFrame(step);
+  },
+  soloEnd() { $('soloBar').textContent = "Com'è andata?"; $('soloVoto').classList.remove('hide'); },
+  async soloVoto(ok) {
+    const today = dayStr(), it = this.item, old = brano(this.id) || {}, target = it.bpmObiettivo || 60, bpm = this.soloBpm || +$('bpm').value;
+    const reached = ok && bpm >= target - 2;
+    let intervallo = old.intervallo || 1; intervallo = reached ? Math.min(21, intervallo * 2) : ok ? intervallo : 1;
+    const doc = { ...old, titolo: it.titolo, autore: it.autore || '', categoria: old.categoria || (this.id.startsWith('es-') ? 'esercizio' : 'repertorio'), stato: old.stato === 'da iniziare' || !old.stato ? 'in studio' : old.stato,
+      bpmObiettivo: it.bpmObiettivo, ultima: today, bpm, intervallo, prossimo: addDays(today, intervallo), riusciteDiFila: reached ? (old.riusciteDiFila || 0) + 1 : 0, autovalutazione: ok ? 'fatto' : 'da rifare' };
+    delete doc.id;
+    await Store.set('brani/' + this.id, doc);
+    const i = S.brani.findIndex(b => b.id === this.id); if (i >= 0) S.brani[i] = { id: this.id, ...doc }; else S.brani.push({ id: this.id, ...doc });
+    this.item = { ...this.item, ...doc };
+    const mk = monthKey(today), month = await Store.get('sessioni/' + mk) || { voci: [], minuti: {} }, r = this.range();
+    month.voci.push({ quando: localStamp(), giorno: today, brano: this.id, titolo: it.titolo, battute: r ? `${r[0] + 1}-${r[1] + 1}` : 'tutto', acc: null, ritmo: null, bpm, regolarita: null, secondi: null, deboli: [], autovalutazione: ok ? 'fatto' : 'da rifare' });
+    await Store.set('sessioni/' + mk, month); S.sess[mk] = month;
+    toast(ok ? (reached ? 'Segnato: pulita a velocità piena.' : `Segnato. Prossima volta prova a ${Math.min(target, bpm + 4)} bpm.`) : 'Segnato da rifare: domani lo ritrovi nel piano.');
+    $('soloPanel').classList.add('hide');
+  },
+  stopAll() { if (this.solo && this.playing) { this.playing = false; Audio.stop(); this.cursorHide(); this.soloEnd(); return; } this.playing = false; Audio.stop(); $('play').textContent = '▶ Ascolta'; this.cursorHide(); if (this.raf) cancelAnimationFrame(this.raf); },
   cursorHide() { try { this.osmd && this.osmd.cursor.hide(); } catch {} },
   cursorStops(played) {
     const cur = this.osmd.cursor; cur.reset();
@@ -718,8 +751,7 @@ const Live = {
     if (!P || !g || this.mode === 'tara' || g.notes[0].measure < 0) { box.innerHTML = ''; return; }
     const cur = P[g.notes[0].measure]; if (!cur) { box.innerHTML = ''; return; }
     let nx = null; for (let k = this.pos + 1; k < this.groups.length; k++) { const q = P[this.groups[k].notes[0].measure]; if (q && q.chiave !== cur.chiave) { nx = q; break; } }
-    const key = cur.chiave + '>' + (nx ? nx.chiave : ''); if (box.dataset.k === key) return; box.dataset.k = key;
-    box.innerHTML = `<div class="pcur">${diagramma(cur, 1)}<b>${esc(cur.nome || 'melodia')}</b></div>` + (nx ? `<div class="pnext"><span class="small mute">poi</span>${diagramma(nx, 0.62)}<span class="small">${esc(nx.nome || 'melodia')}</span></div>` : '');
+    posHtml(box, cur, nx);
   },
   show(msg) {
     const g = this.groups[this.pos];
@@ -1147,6 +1179,10 @@ function diagramma(p, k) {
   for (const d of p.dots) if (d.f > 0 && d.f - base < rows) g += `<circle cx="${X(d.s)}" cy="${y0 + (d.f - base + 0.5) * gy}" r="${5.2 * k}" fill="var(--brass)"/>`;
   return g + '</svg>';
 }
+function posHtml(box, cur, nx) {
+  const key = cur.chiave + '>' + (nx ? nx.chiave : ''); if (box.dataset.k === key) return; box.dataset.k = key;
+  box.innerHTML = `<div class="pcur">${diagramma(cur, 1)}<b>${esc(cur.nome || 'melodia')}</b></div>` + (nx ? `<div class="pnext"><span class="small mute">poi</span>${diagramma(nx, 0.62)}<span class="small">${esc(nx.nome || 'melodia')}</span></div>` : '');
+}
 const radice = p => (p.sigla.match(/^[A-G][#b]?/) || [''])[0];
 /* i cambi di posizione del brano: [battuta di partenza, arrivo, nomi] senza ripetizioni dello stesso cambio */
 function cambi(P) {
@@ -1268,6 +1304,31 @@ function runAnalysis(score, audio, sr, opts, onProg) {
 /* comandi dello studio */
 $('play').onclick = () => Studio.playing ? Studio.stopAll() : Studio.play();
 $('stop').onclick = () => Studio.stopAll();
+$('playSolo').onclick = () => Studio.play(true);
+$('soloOk').onclick = () => Studio.soloVoto(true);
+$('soloRifare').onclick = () => Studio.soloVoto(false);
+$('soloFine').onclick = () => { $('soloPanel').classList.add('hide'); Studio.solo = false; };
+/* esporta / importa tutta la libreria in un file (spartiti, progressi, storico) */
+$('esporta').onclick = async () => {
+  const data = {};
+  for (const col of ['brani', 'spartiti', 'sessioni']) for (const d of await Store.list(col)) { const { id, ...x } = d; data[col + '/' + id] = x; }
+  const blob = new Blob([JSON.stringify({ corde: 1, esportato: localStamp(), data })], { type: 'application/json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `corde-libreria-${dayStr()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast(`Esportati ${Object.keys(data).filter(k => k.startsWith('brani/')).length} brani.`);
+};
+$('fileLib').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    const j = JSON.parse(await f.text()); if (!j || j.corde !== 1 || !j.data) throw new Error('non è una libreria di Corde');
+    let n = 0;
+    for (const [k, v] of Object.entries(j.data)) {
+      if (!/^(brani|spartiti|sessioni)\/[^/]+$/.test(k)) continue;
+      if (k.startsWith('sessioni/')) { const old = await Store.get(k); if (old) { const q = new Set((old.voci || []).map(x => x.quando + x.brano)); v.voci = [...old.voci, ...(v.voci || []).filter(x => !q.has(x.quando + x.brano))]; v.minuti = { ...(v.minuti || {}), ...(old.minuti || {}) }; } }
+      await Store.set(k, v); if (k.startsWith('brani/')) n++;
+    }
+    S.sess = {}; await loadAll(); renderBrani(); toast(`Importati ${n} brani.`);
+  } catch (err) { toast('Importazione non riuscita: ' + (err.message || err), 6000); }
+};
 $('bpm').oninput = () => { $('bpmLab').textContent = $('bpm').value; };
 $('tutto').onclick = () => { if (!Studio.score) return; $('da').value = 1; $('a').value = Studio.score.measures.length; };
 $('vista').onclick = async () => { Studio.view = Studio.view === 'spartito' ? 'tab' : 'spartito'; await Studio.draw(); if (Studio.osmd && Studio.result) Studio.colorOsmd(); };
@@ -1364,6 +1425,60 @@ function autoCorr(b, sr) {
   return sr / (bl + (isFinite(sh) ? sh : 0));
 }
 
+/* ---------------- Spartiti dal repo GitHub privato ----------------
+   index.json: [{id, titolo, autore, categoria: metodo|repertorio, ordine, bpm, file}]. Il token resta in localStorage, mai nei log. */
+const Repo = {
+  get() { try { return { nome: localStorage.getItem('corde-repo') || '', token: localStorage.getItem('corde-token') || '' }; } catch { return { nome: '', token: '' }; } },
+  async fetch(cfg, path, binario) {
+    const url = `https://api.github.com/repos/${cfg.nome.split('/').map(encodeURIComponent).join('/')}/contents/${path.split('/').map(encodeURIComponent).join('/')}`;
+    const r = await fetch(url, { headers: { Authorization: 'Bearer ' + cfg.token, Accept: 'application/vnd.github.raw+json', 'X-GitHub-Api-Version': '2022-11-28' }, cache: 'no-store' });
+    if (r.status === 401) throw new Error('token non valido o scaduto');
+    if (r.status === 404) throw new Error(path === 'index.json' ? 'repository o index.json non trovati (controlla il nome e che il token possa leggerlo)' : 'file non trovato: ' + path);
+    if (!r.ok) throw new Error('GitHub ha risposto ' + r.status);
+    return binario ? r.arrayBuffer() : r.text();
+  },
+  async sync(manuale) {
+    const cfg = this.get(); if (!cfg.nome || !cfg.token) { if (manuale) $('repoStato').textContent = 'Inserisci repository e token.'; return; }
+    if (!navigator.onLine) { $('repoStato').textContent = 'Sei offline: uso gli spartiti già scaricati.'; return; }
+    $('repoStato').textContent = 'Aggiorno dal repo…';
+    try {
+      const idx = JSON.parse(await this.fetch(cfg, 'index.json'));
+      if (!Array.isArray(idx)) throw new Error('index.json deve essere una lista');
+      let n = 0; const err = [];
+      for (const e of idx) {
+        try {
+          if (!e || !e.id || !e.file) throw new Error('voce senza id o file');
+          const id = 'r-' + String(e.id).replace(/[^\w-]/g, '_');
+          const buf = await this.fetch(cfg, e.file, true);
+          const r = await readScoreFile(new File([buf], e.file.split('/').pop()));
+          await saveScoreFile(id, r.kind, r.text);
+          const old = (await Store.get('brani/' + id)) || {};
+          const doc = { ...old, titolo: e.titolo || r.score.title || e.file, autore: e.autore || r.score.composer || '', categoria: e.categoria === 'metodo' ? 'metodo' : 'repertorio', ordine: e.ordine ?? null,
+            stato: old.stato || 'da iniziare', bpmObiettivo: e.bpm || old.bpmObiettivo || Math.round(r.score.tempo) || 72, tipo: r.kind, aggiunto: old.aggiunto || dayStr(), battute: old.battute || null,
+            note: r.score.notes.length, misure: r.score.measures.length, origine: 'repo', file: e.file };
+          await Store.set('brani/' + id, doc); n++;
+        } catch (x) { err.push(`${(e && (e.titolo || e.file)) || '?'}: ${x.message || x}`); }
+      }
+      localStorage.setItem('corde-repo-sync', String(Date.now()));
+      await loadAll(); renderBrani();
+      $('repoStato').textContent = `Aggiornati ${n} brani dal repo (${new Date().toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' })}).` + (err.length ? ' Non riusciti: ' + err.slice(0, 3).join('; ') + (err.length > 3 ? '…' : '') : '');
+    } catch (x) { $('repoStato').textContent = 'Non riesco a leggere il repo: ' + (x.message || x) + '. Uso gli spartiti già scaricati.'; }
+  },
+  init() {
+    const cfg = this.get(); $('repoNome').value = cfg.nome; $('repoToken').value = cfg.token ? '••••••••' : '';
+    if (inClaude()) { $('repoCard').classList.add('hide'); return; } // qui dentro GitHub non è raggiungibile: i brani arrivano dal db
+    $('repoSync').onclick = () => {
+      const nome = $('repoNome').value.trim().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/$/, ''), tok = $('repoToken').value.trim();
+      if (!/^[\w.-]+\/[\w.-]+$/.test(nome)) { $('repoStato').textContent = 'Il repository va scritto come proprietario/nome.'; return; }
+      localStorage.setItem('corde-repo', nome); if (tok && !/^•+$/.test(tok)) localStorage.setItem('corde-token', tok);
+      $('repoToken').value = this.get().token ? '••••••••' : ''; this.sync(true);
+    };
+    $('repoOblio').onclick = () => { localStorage.removeItem('corde-token'); $('repoToken').value = ''; $('repoStato').textContent = 'Token dimenticato su questo dispositivo. I brani già scaricati restano.'; };
+    const last = +localStorage.getItem('corde-repo-sync') || 0;
+    if (cfg.nome && cfg.token) { if (Date.now() - last > 6 * 3600e3) this.sync(false); else $('repoStato').textContent = `Ultimo aggiornamento: ${new Date(last).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' })}.`; }
+  }
+};
+
 /* ---------------- Avvio ---------------- */
 function statusText() { return Store.mode === 'claude' ? 'Archivio: claude.ai' : 'Archivio: questo dispositivo'; }
 (async () => {
@@ -1374,6 +1489,7 @@ function statusText() { return Store.mode === 'claude' ? 'Archivio: claude.ai' :
   if (!inClaude()) $('recHint').textContent = 'Appoggia il telefono vicino alla chitarra e tocca Registra.';
   else { $('recLive').classList.add('hide'); $('liveBox').classList.add('hide'); $('recSteps').classList.remove('hide'); $('loadAudioLab').classList.add('main'); $('recHint').textContent = 'In claude.ai il microfono è bloccato, quindi si registra col telefono.'; }
   route();
+  try { Repo.init(); } catch (e) { console.warn('repo', e.message); }
   if ('serviceWorker' in navigator && !inClaude() && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
 addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') Studio.savePractice(); else if (Live.on) Live.wakeOn(); });
