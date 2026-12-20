@@ -796,6 +796,44 @@ function pieces() {
   return L;
 }
 
-const api = { pieces, TUNING, noteName, mtof, parseMusicXML, parseMIDI, unzipFirstXML, playOrder, expand, assignFrets, renderNotes, pluck, click, toEvents, spectro, features, onsets, dtw, analyze, exercises, xmlFromSeq, resample, SR };
+/* posizioni: per ogni battuta l'accordo (dalle note, pesate per durata, basso più importante) e la forma della mano sinistra (corda/tasto) */
+const RADICI = ['Do', 'Do#', 'Re', 'Re#', 'Mi', 'Fa', 'Fa#', 'Sol', 'Sol#', 'La', 'Sib', 'Si'];
+const SIGLE = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'Bb', 'B'];
+const TIPI = [
+  { iv: [0, 4, 7], nome: ' maggiore', sig: '', pen: 0 }, { iv: [0, 3, 7], nome: ' minore', sig: 'm', pen: 0 },
+  { iv: [0, 4, 7, 10], nome: '7', sig: '7', pen: 0.15 }, { iv: [0, 3, 7, 10], nome: ' minore 7', sig: 'm7', pen: 0.15 },
+  { iv: [0, 4, 7, 11], nome: ' maggiore 7', sig: 'maj7', pen: 0.2 }, { iv: [0, 3, 6], nome: ' diminuito', sig: 'dim', pen: 0.25 }];
+function accordo(notes) {
+  if (!notes.length) return null;
+  const w = new Array(12).fill(0); let tot = 0; const lo = notes.reduce((a, b) => b.midi < a.midi ? b : a).midi;
+  for (const n of notes) { const k = ((n.midi % 12) + 12) % 12, x = Math.max(0.25, Math.min(1, n.durQ || 0.5)) * (n.midi === lo ? 1.5 : 1); w[k] += x; tot += x; }
+  let best = null;
+  for (let r = 0; r < 12; r++) for (const t of TIPI) {
+    const pcs = t.iv.map(i => (r + i) % 12); let dentro = 0, manca = 0;
+    for (const k of pcs) { if (w[k] > 0) dentro += w[k]; else manca++; }
+    const fuori = tot - dentro;
+    const sc = (dentro - 0.7 * fuori) / tot - 0.25 * manca - t.pen + (((lo % 12) + 12) % 12 === r ? 0.2 : 0) + (w[r] > 0 ? 0.1 : -0.3);
+    if (!best || sc > best.sc) best = { sc, r, t };
+  }
+  if (!best || best.sc < 0.2) return null;
+  return { nome: RADICI[best.r] + best.t.nome, sigla: SIGLE[best.r] + best.t.sig, r: best.r, terza: w[(best.r + best.t.iv[1]) % 12] > 0 };
+}
+function posizioni(score) {
+  const prima = [];
+  const out = score.measures.map((m, i) => {
+    const ns = score.notes.filter(n => n.measure === i), dots = [], seen = new Set();
+    for (const n of ns) { if (!n.string || n.fret < 0) continue; const k = n.string + ':' + n.fret; if (!seen.has(k)) { seen.add(k); dots.push({ s: n.string, f: n.fret }); } }
+    // solo melodia (niente basso sotto il Sol della 3ª e niente note insieme): nessun accordo
+    const insieme = ns.some(n => ns.some(z => z !== n && Math.abs(z.startQ - n.startQ) < 1e-6));
+    const a = ns.some(n => n.midi < 55) || insieme ? accordo(ns) : null;
+    // senza la terza (es. La-Mi-La) maggiore o minore è ambiguo: tengo quello dell'ultimo accordo con la stessa radice
+    if (a && !a.terza) for (let j = i - 1; j >= 0; j--) { const q = prima[j]; if (q && q.r === a.r && q.terza) { a.nome = q.nome; a.sigla = q.sigla; break; } }
+    prima[i] = a;
+    return { measure: i, nome: a ? a.nome : '', sigla: a ? a.sigla : '', dots, chiave: (a ? a.sigla : '?') + '|' + dots.map(d => d.s + ':' + d.f).sort().join(',') };
+  });
+  return out;
+}
+
+const api = { pieces, TUNING, noteName, mtof, parseMusicXML, parseMIDI, unzipFirstXML, playOrder, expand, assignFrets, renderNotes, pluck, click, toEvents, spectro, features, onsets, dtw, analyze, exercises, xmlFromSeq, resample, SR, posizioni, accordo };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Corde = api;
 })(typeof window !== 'undefined' ? window : globalThis);

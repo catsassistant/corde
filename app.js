@@ -316,6 +316,7 @@ const Studio = {
       }
       if (this.id !== id) return;
       C.assignFrets(this.score.notes);
+      this.posiz = C.posizioni(this.score);
       const nm = this.score.measures.length;
       $('da').max = $('a').max = nm; $('da').value = 1; $('a').value = nm;
       const bpm = Math.round(this.item.bpm || (ex ? ex.tempo : Math.min(this.score.tempo || 60, 72)));
@@ -556,7 +557,11 @@ const Studio = {
     const ms = res.measures;
     $('mstrip').innerHTML = ms.map((m, i) => { const col = m.acc >= .9 && !m.rhythmOff ? COLORS.ok : m.acc >= .7 ? COLORS.debole : COLORS.sbagliata; const num = this.score.measures[m.measure].number; return `<button style="background:${col}" data-m="${m.measure}" title="battuta ${esc(num)}: ${pct(m.acc)}">${esc(num)}</button>`; }).join('');
     $('mstrip').querySelectorAll('button').forEach(b => b.onclick = () => { const m = +b.dataset.m; $('da').value = m + 1; $('a').value = Math.min(this.score.measures.length, m + 2); $('bpm').value = Math.max(30, Math.round((s.bpm || +$('bpm').value) * 0.8)); $('bpmLab').textContent = $('bpm').value; toast(`Battute ${m + 1}–${Math.min(this.score.measures.length, m + 2)} a ${$('bpm').value} bpm: ascolta e poi registra.`); window.scrollTo({ top: 0, behavior: 'smooth' }); });
-    $('issues').innerHTML = issues(res, this.score).map(t => `<li>${esc(t)}</li>`).join('') || '<li>Nessun errore trovato: alza la velocità di 4 bpm.</li>';
+    const cb = [];
+    if (this.posiz) { const acc = {}; for (const m of ms) if (m.notes) acc[m.measure] = Math.min(acc[m.measure] ?? 1, m.acc);
+      for (let i = 0; i + 1 < this.posiz.length; i++) { const a = this.posiz[i], b = this.posiz[i + 1]; if (acc[i + 1] == null || acc[i + 1] >= 0.85 || !a.nome || !b.nome || radice(a) === radice(b)) continue; cb.push(`Cambio ${a.nome} → ${b.nome} (battute ${this.score.measures[i].number}→${this.score.measures[i + 1].number}): ${pct(acc[i + 1])} di note giuste nella battuta d'arrivo.`); }
+    }
+    $('issues').innerHTML = [...cb.slice(0, 3), ...issues(res, this.score)].map(t => `<li>${esc(t)}</li>`).join('') || '<li>Nessun errore trovato: alza la velocità di 4 bpm.</li>';
     $('drillBtn').classList.toggle('hide', inClaude() || !ms.some(m => m.notes && (m.acc < 0.9 || m.rhythmOff)));
     $('ascoltaMe').classList.toggle('hide', !this.recBlob); $('consiglio').classList.toggle('hide', !inClaude());
   },
@@ -707,10 +712,20 @@ const Live = {
     for (const n of g.notes) this.results.push({ ref: n.ref, id: n.id, k: n.k, measure: n.measure, midi: n.midi, startQ: n.startQ, status: status === 'ok' || status === 'tardi' ? 'ok' : status === 'fatica' ? 'debole' : status === 'sbagliata' ? 'sbagliata' : 'manca', rhythm: status === 'tardi' ? (extra && extra.dev < 0 ? 'in anticipo' : 'in ritardo') : null, dev: extra ? extra.dev : null, wrong: extra ? extra.wrong : null });
   },
   flash(g) { const els = this.els[this.keyOf(g)]; Studio.paint(els, COLORS.sbagliata); setTimeout(() => { if (!g.done) Studio.paint(els, null); }, 350); },
+  // la posizione della mano sinistra: quella della battuta in corso e, piccola, la prossima diversa
+  showPos(g) {
+    const P = Studio.posiz, box = $('livePos'); if (!box) return;
+    if (!P || !g || this.mode === 'tara' || g.notes[0].measure < 0) { box.innerHTML = ''; return; }
+    const cur = P[g.notes[0].measure]; if (!cur) { box.innerHTML = ''; return; }
+    let nx = null; for (let k = this.pos + 1; k < this.groups.length; k++) { const q = P[this.groups[k].notes[0].measure]; if (q && q.chiave !== cur.chiave) { nx = q; break; } }
+    const key = cur.chiave + '>' + (nx ? nx.chiave : ''); if (box.dataset.k === key) return; box.dataset.k = key;
+    box.innerHTML = `<div class="pcur">${diagramma(cur, 1)}<b>${esc(cur.nome || 'melodia')}</b></div>` + (nx ? `<div class="pnext"><span class="small mute">poi</span>${diagramma(nx, 0.62)}<span class="small">${esc(nx.nome || 'melodia')}</span></div>` : '');
+  },
   show(msg) {
     const g = this.groups[this.pos];
     if (!msg && g && this.mode === 'tara') msg = `Suona la ${g.notes[0].string}ª corda a vuoto (${C.noteName(g.notes[0].midi).replace(/\d+$/, '')})`;
     $('liveNext').textContent = msg || (g ? g.notes.map(n => `${C.noteName(n.midi).replace(/\d+$/, '')} (${n.string ? n.string + 'ª ' + (n.fret === 0 ? 'vuota' : 'tasto ' + n.fret) : ''})`).join(' + ') : 'Finito!');
+    this.showPos(g);
     const ok = this.groups.filter(x => x.done && (x.status === 'ok' || x.status === 'tardi')).length;
     $('liveCount').textContent = `${this.pos}/${this.groups.length} · ${ok} giuste`;
   },
@@ -1118,14 +1133,50 @@ const Live = {
 };
 
 /* allena le battute difficili: una battuta alla volta, a tempo, e la velocità sale quando viene pulita */
+/* diagramma della mano sinistra (corde verticali, 6ª a sinistra): pallini sui tasti, o sulle corde a vuoto usate */
+function diagramma(p, k) {
+  const fr = p.dots.filter(d => d.f > 0).map(d => d.f), vuote = new Set(p.dots.filter(d => d.f === 0).map(d => d.s));
+  const mx = fr.length ? Math.max(...fr) : 0, base = mx <= 4 ? 1 : Math.min(...fr), rows = Math.max(4, Math.min(7, mx - base + 1));
+  const W = 104 * k, gx = 14 * k, x0 = 14 * k, y0 = 18 * k, gy = 17 * k, H = y0 + rows * gy + 6 * k, X = s => x0 + (6 - s) * gx;
+  let g = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="posizione ${esc(p.nome)}">`;
+  if (base === 1) g += `<rect x="${x0}" y="${y0 - 3 * k}" width="${5 * gx}" height="${3 * k}" fill="currentColor"/>`;
+  else g += `<text x="${x0 + 5 * gx + 4 * k}" y="${y0 + gy * 0.7}" font-size="${10 * k}" fill="currentColor">${base}</text>`;
+  for (let r = 0; r <= rows; r++) g += `<line x1="${x0}" x2="${x0 + 5 * gx}" y1="${y0 + r * gy}" y2="${y0 + r * gy}" stroke="currentColor" stroke-width="${0.8 * k}" opacity=".6"/>`;
+  for (let s = 1; s <= 6; s++) g += `<line x1="${X(s)}" x2="${X(s)}" y1="${y0}" y2="${y0 + rows * gy}" stroke="currentColor" stroke-width="${(0.6 + (s - 1) * 0.15) * k}"/>`;
+  for (const s of vuote) g += `<circle cx="${X(s)}" cy="${y0 - 9 * k}" r="${3.6 * k}" fill="none" stroke="currentColor" stroke-width="${1.2 * k}"/>`;
+  for (const d of p.dots) if (d.f > 0 && d.f - base < rows) g += `<circle cx="${X(d.s)}" cy="${y0 + (d.f - base + 0.5) * gy}" r="${5.2 * k}" fill="var(--brass)"/>`;
+  return g + '</svg>';
+}
+const radice = p => (p.sigla.match(/^[A-G][#b]?/) || [''])[0];
+/* i cambi di posizione del brano: [battuta di partenza, arrivo, nomi] senza ripetizioni dello stesso cambio */
+function cambi(P) {
+  const out = [], visti = new Set();
+  for (let i = 0; i + 1 < P.length; i++) {
+    const a = P[i], b = P[i + 1]; if (!a.dots.length || !b.dots.length || a.chiave === b.chiave) continue;
+    if (!a.nome || !b.nome || radice(a) === radice(b)) continue; const n = a.nome + ' → ' + b.nome; // stessa radice (Mi minore → Mi minore 7): non è un cambio
+    if (visti.has(n)) continue; visti.add(n); out.push({ m: i, nome: n });
+  }
+  return out;
+}
 const Drill = {
   on: false,
   start(res) {
+    this.nomi = null;
     const st = Studio, target = st.item.bpmObiettivo || +$('bpm').value;
     const off = st.range() ? st.range()[0] : 0;
     this.list = [...new Set(res.measures.filter(m => m.notes && (m.acc < 0.9 || m.rhythmOff)).sort((a, b) => a.acc - b.acc).map(m => m.measure))].slice(0, 3);
     if (!this.list.length) { toast('Nessuna battuta difficile: alza la velocità di 4 bpm.'); return; }
     Object.assign(this, { on: true, i: 0, target, full: [$('da').value, $('a').value], prevMode: $('liveMode').value });
+    this.setBar(); this.go();
+  },
+  startCambi() {
+    const st = Studio, P = st.posiz; if (!P) return;
+    let L = cambi(P);
+    if (!L.length) { toast('In questo brano non trovo cambi di posizione.'); return; }
+    const r = st.result; // se ho l'ultima prova, prima i cambi dove la battuta d'arrivo è andata peggio
+    if (r) { const acc = {}; for (const m of r.measures) acc[m.measure] = Math.min(acc[m.measure] ?? 1, m.acc); L.sort((a, b) => (acc[a.m + 1] ?? 1) - (acc[b.m + 1] ?? 1)); }
+    L = L.slice(0, 4);
+    Object.assign(this, { on: true, i: 0, target: st.item.bpmObiettivo || +$('bpm').value, full: [$('da').value, $('a').value], prevMode: $('liveMode').value, list: L.map(x => x.m), nomi: L.map(x => x.nome) });
     this.setBar(); this.go();
   },
   setBar() {
@@ -1141,6 +1192,7 @@ const Drill = {
   status(extra) {
     const m = this.list[this.i], num = Studio.score.measures[m].number;
     $('drillInfo').classList.remove('hide');
+    if (this.nomi) { $('drillInfo').textContent = `Cambio ${this.nomi[this.i]} (battute ${num}–${+num + 1}, ${this.i + 1} di ${this.list.length}) · giro ${this.giro} · ${this.bpm} bpm · pulite di fila ${this.clean}/3` + (extra ? ' · ' + extra : ''); return; }
     $('drillInfo').textContent = `Allenamento: battuta ${num} (${this.i + 1} di ${this.list.length}) · giro ${this.giro} · ${this.bpm} bpm · pulite di fila ${this.clean}/3` + (extra ? ' · ' + extra : '');
   },
   after(res) {
@@ -1150,18 +1202,19 @@ const Drill = {
     else { this.clean = 0; if (s.acc < 0.7) { this.bpm = Math.max(30, this.bpm - 5); msg = 'rallento di 5 bpm'; } else msg = 'quasi: riprova'; }
     if (this.clean >= 3 && this.bpm >= this.target) {
       this.i++;
-      if (this.i >= this.list.length) { toast('Battute difficili sistemate! Ora riprova il brano intero.'); this.stopAll(); return; }
-      this.setBar(); msg = 'battuta fatta, passo alla prossima';
+      if (this.i >= this.list.length) { toast(this.nomi ? 'Cambi sistemati! Ora riprova il brano intero.' : 'Battute difficili sistemate! Ora riprova il brano intero.'); this.stopAll(); return; }
+      this.setBar(); msg = this.nomi ? 'cambio fatto, passo al prossimo' : 'battuta fatta, passo alla prossima';
     }
     this.status(msg); toast(msg);
     setTimeout(() => { if (this.on && !Live.on) this.go(); }, 2500);
   },
   stopAll() {
-    if (!this.on) return; this.on = false;
+    if (!this.on) return; this.on = false; this.nomi = null;
     $('da').value = this.full[0]; $('a').value = this.full[1]; $('liveMode').value = this.prevMode; $('drillInfo').classList.add('hide');
   }
 };
 $('drillBtn').onclick = () => { if (Studio.result) Drill.start(Studio.result); };
+$('cambiBtn').onclick = () => Drill.startCambi();
 $('taraBtn').onclick = () => { Live.wantTara = true; Live.start(); };
 { const t = Tara.get(); if (t) $('taraInfo').textContent = `Tarata il ${new Date(t.data).toLocaleDateString('it-IT')}.`; }
 $('liveBtn').onclick = () => Live.start();
