@@ -315,7 +315,7 @@ const Studio = {
         else { this.xml = f.text; this.score = C.parseMusicXML(f.text); }
       }
       if (this.id !== id) return;
-      C.assignFrets(this.score.notes);
+      C.assignFrets(this.score.notes); this.xmlTab = null;
       this.posiz = C.posizioni(this.score);
       const nm = this.score.measures.length;
       $('da').max = $('a').max = nm; $('da').value = 1; $('a').value = nm;
@@ -344,7 +344,8 @@ const Studio = {
       const div = document.createElement('div'); box.append(div);
       this.osmd = new opensheetmusicdisplay.OpenSheetMusicDisplay(div, { autoResize: true, backend: 'svg', drawTitle: true, drawComposer: true, drawPartNames: false, followCursor: true, cursorsOptions: [{ type: 0, color: '#d4a84b', alpha: 0.5, follow: true }] });
       this.osmd.EngravingRules.ColoringEnabled = true;
-      await this.osmd.load(this.xml);
+      if (this.xmlTab == null) { try { this.xmlTab = C.addTab(this.xml, this.score.notes); } catch (e) { console.warn('tab', e.message); this.xmlTab = this.xml; } }
+      await this.osmd.load(this.xmlTab); // pentagramma con sotto la tablatura
       this.osmd.zoom = box.clientWidth < 600 ? 0.62 : 0.85;
       this.colorOsmd(false);
       this.osmd.render();
@@ -1442,7 +1443,7 @@ const Repo = {
     if (!navigator.onLine) { $('repoStato').textContent = 'Sei offline: uso gli spartiti già scaricati.'; return; }
     $('repoStato').textContent = 'Aggiorno dal repo…';
     try {
-      const idx = JSON.parse(await this.fetch(cfg, 'index.json'));
+      const idx = JSON.parse((await this.fetch(cfg, 'index.json')).replace(/^\uFEFF/, ''));
       if (!Array.isArray(idx)) throw new Error('index.json deve essere una lista');
       let n = 0; const err = [];
       for (const e of idx) {

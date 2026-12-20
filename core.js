@@ -834,6 +834,72 @@ function posizioni(score) {
   return out;
 }
 
-const api = { pieces, TUNING, noteName, mtof, parseMusicXML, parseMIDI, unzipFirstXML, playOrder, expand, assignFrets, renderNotes, pluck, click, toEvents, spectro, features, onsets, dtw, analyze, exercises, xmlFromSeq, resample, SR, posizioni, accordo };
+/* aggiunge sotto il pentagramma il rigo TAB (6 linee, numeri dei tasti) a uno spartito che non ce l'ha.
+   Le note del rigo 2 sono copie con corda/tasto (da quelle del file o dal calcolo delle posizioni); il parser le ignora. */
+function addTab(xml, notes, DOMParserImpl) {
+  const P = DOMParserImpl || root.DOMParser, doc = new P().parseFromString(xml, 'application/xml'), score = doc.documentElement;
+  if (!score || !/score-partwise/.test(score.localName) || /<sign>\s*TAB\s*<\/sign>/.test(xml)) return xml;
+  const parts = kids(score, 'part'); if (!parts.length) return xml;
+  const plist = kid(score, 'part-list'); let pid = parts[0].getAttribute('id');
+  if (plist) for (const sp of kids(plist, 'score-part')) if (/guit|chitar/i.test(txt(sp, 'part-name', ''))) { pid = sp.getAttribute('id'); break; }
+  const part = parts.find(p => p.getAttribute('id') === pid) || parts[0];
+  const mlist = kids(part, 'measure');
+  for (const m of mlist) for (const a of kids(m, 'attributes')) { const st = kid(a, 'staves'); if (st && +st.textContent > 1) return xml; } // già su più righi: non tocco
+  const pos = {}; for (const n of notes) pos[n.measure + '|' + Math.round(n.inMeasureQ * 96) + '|' + n.midiW] = n;
+  const mk = (name, text) => { const e = doc.createElement(name); if (text != null) e.textContent = text; return e; };
+  const STEPS = ['C', 'C', 'D', 'D', 'E', 'F', 'F', 'G', 'G', 'A', 'A', 'B'];
+  let div = 1; const lastTie = {};
+  mlist.forEach((m, mi) => {
+    if (mi === 0) {
+      let a = kid(m, 'attributes'); if (!a) { a = mk('attributes'); m.insertBefore(a, m.firstChild); }
+      for (const cl of kids(a, 'clef')) if (!cl.getAttribute('number')) cl.setAttribute('number', '1');
+      if (!kids(a, 'clef').length) { const cl = mk('clef'); cl.setAttribute('number', '1'); cl.append(mk('sign', 'G'), mk('line', '2'), mk('clef-octave-change', '-1')); a.append(cl); }
+      const after = ['divisions', 'key', 'time'], ref = elems(a).find(e => !after.includes(e.localName)) || null;
+      a.insertBefore(mk('staves', '2'), ref);
+      const tab = mk('clef'); tab.setAttribute('number', '2'); tab.append(mk('sign', 'TAB'), mk('line', '5'));
+      const lastClef = kids(a, 'clef').pop(); a.insertBefore(tab, lastClef.nextSibling);
+      const sd = mk('staff-details'); sd.setAttribute('number', '2'); sd.append(mk('staff-lines', '6'));
+      [40, 45, 50, 55, 59, 64].forEach((t, k) => { const tu = mk('staff-tuning'); tu.setAttribute('line', String(k + 1)); tu.append(mk('tuning-step', STEPS[t % 12]), mk('tuning-octave', String(Math.floor(t / 12) - 1))); sd.append(tu); });
+      a.insertBefore(sd, tab.nextSibling);
+    } else for (const a of kids(m, 'attributes')) for (const cl of kids(a, 'clef')) if (!cl.getAttribute('number')) cl.setAttribute('number', '1');
+    let cur = 0, lastOnset = 0; const copie = [];
+    for (const el of elems(m)) {
+      const n = el.localName;
+      if (n === 'attributes') div = +txt(el, 'divisions', div) || div;
+      else if (n === 'backup') { cur -= +txt(el, 'duration', 0); copie.push(el.cloneNode(true)); }
+      else if (n === 'forward') { cur += +txt(el, 'duration', 0); const f = el.cloneNode(true); for (const s of kids(f, 'staff')) f.removeChild(s); copie.push(f); }
+      else if (n === 'note') {
+        if (kid(el, 'grace') || kid(el, 'cue')) continue;
+        const isChord = !!kid(el, 'chord'), dur = +txt(el, 'duration', 0), onset = isChord ? lastOnset : cur;
+        if (!isChord) { lastOnset = cur; cur += dur; }
+        const c = doc.createElement('note');
+        for (const k of ['chord', 'pitch', 'rest', 'duration']) { const x = kid(el, k); if (x) c.append(x.cloneNode(true)); }
+        const voice = mk('voice', String((+txt(el, 'voice', '1') || 1) + 4)); c.append(voice);
+        const ty = kid(el, 'type'); if (ty) c.append(ty.cloneNode(true)); for (const d of kids(el, 'dot')) c.append(d.cloneNode(true));
+        const pitch = kid(el, 'pitch');
+        if (kid(el, 'rest') || !pitch) { const r = kid(c, 'rest'); if (r) c.setAttribute('print-object', 'no'); c.append(mk('staff', '2')); copie.push(c); continue; }
+        const midiW = 12 * ((+txt(pitch, 'octave', 4)) + 1) + STEP[txt(pitch, 'step', 'C')] + (+txt(pitch, 'alter', 0) || 0);
+        const key = Math.round(midiW) + '|' + txt(el, 'voice', '1');
+        let sf = pos[mi + '|' + Math.round(onset / div * 96) + '|' + Math.round(midiW)];
+        const ties = kids(el, 'tie').map(t => t.getAttribute('type'));
+        if (!sf && ties.includes('stop')) sf = lastTie[key];
+        if (ties.includes('start') && sf) lastTie[key] = sf;
+        c.append(mk('stem', 'none'), mk('staff', '2'));
+        if (sf && sf.string && sf.fret >= 0) { const no = mk('notations'), te = mk('technical'); te.append(mk('string', String(sf.string)), mk('fret', String(sf.fret))); no.append(te); c.append(no); }
+        if (ties.includes('stop')) c.setAttribute('print-object', 'no'); // la nota legata nel TAB non si ripete
+        { const no = kid(el, 'notations'), te = no && kid(no, 'technical'); if (te) { for (const x of [...kids(te, 'string'), ...kids(te, 'fret')]) te.removeChild(x); if (!elems(te).length) no.removeChild(te); } } // sul pentagramma niente numeri romani: corda e tasto stanno nel TAB
+        copie.push(c);
+      }
+    }
+    if (!copie.some(c => c.localName === 'note')) return;
+    const bk = mk('backup'); bk.append(mk('duration', String(cur))); m.append(bk);
+    const barlines = kids(m, 'barline').filter(b => (b.getAttribute('location') || 'right') === 'right');
+    for (const c of copie) m.insertBefore(c, barlines[0] || null);
+    if (barlines[0]) m.insertBefore(bk, copie[0]);
+  });
+  return new XMLSerializer().serializeToString(doc);
+}
+
+const api = { pieces, TUNING, noteName, mtof, parseMusicXML, parseMIDI, unzipFirstXML, playOrder, expand, assignFrets, renderNotes, pluck, click, toEvents, spectro, features, onsets, dtw, analyze, exercises, xmlFromSeq, resample, SR, posizioni, accordo, addTab };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Corde = api;
 })(typeof window !== 'undefined' ? window : globalThis);
