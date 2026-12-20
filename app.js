@@ -980,16 +980,18 @@ const Live = {
       if (j.ok) { this.cand = null; this.conferma(o, g, post, () => { this.miss = 0; this.mark(g, g.tries ? 'fatica' : 'ok'); this.acceptedAt = o.t; this.next(); }); return; }
       // 1) ordine libero dentro lo stesso tempo (es. terzine a-m-i invece di a-i-m) e note ripetute "inghiottite"
       this.miss = (this.miss || 0) + 1;
-      for (let i = this.pos + 1; i <= this.pos + 3 && i < this.groups.length; i++) {
+      for (let i = this.pos + 1; i <= this.pos + 4 && i < this.groups.length; i++) {
         const h = this.groups[i]; if (h.done) continue;
         const salto = this.groups.slice(this.pos, i).filter(x => !x.done);
-        const stessoTempo = h.q - g.q < 1 && i <= this.pos + 2;
+        // entro un quarto dalla nota attesa (note veloci: semicrome, terzine) l'ordine è libero, al massimo 2 note più avanti
+        const stessoTempo = h.q - g.q < 1 && salto.length <= 2;
         const ripetute = salto.every(x => { const y = this.groups[x.i - 1]; return y && x.notes.every(n => y.notes.some(z => z.midi === n.midi)); });
         if (!stessoTempo && !ripetute) continue;
         if (this.judge(o.pre, post, h, mid).ok) {
           this.conferma(o, h, post, () => {
             this.miss = 0; this.mark(h, 'ok'); this.acceptedAt = o.t;
             if (!stessoTempo) { for (const x of salto) if (!x.done) this.mark(x, 'fatica'); this.pos = i; this.next(); }
+            else if (this.groups.slice(this.pos + 1, i + 1).filter(x => x.done).length >= 2) { this.mark(g, 'manca'); this.next(); } // ti ho sentito suonare due note dopo questa: l'hai saltata, vado avanti
             else this.show();
           }); return;
         }
@@ -998,7 +1000,7 @@ const Live = {
       //    (programmazione dinamica, l'ordine conta). Se almeno 2 combaciano in ordine, l'ultima compresa, ti seguo lì.
       if (this.miss >= 2 && this.ev.length >= 2) {
         const E = this.ev.filter(e => o.t - e.t < 6), P = []; if (E.length < 2) E.length = 0;
-        for (let i = this.pos; i <= this.pos + 12 && i < this.groups.length; i++) if (!this.groups[i].done) P.push(i);
+        for (let i = this.pos; i <= this.pos + 24 && i < this.groups.length; i++) if (!this.groups[i].done) P.push(i);
         const nE = E.length, nP = P.length, D = Array.from({ length: nE + 1 }, () => new Array(nP + 1).fill(0));
         const mt = (e, i) => this.groups[i].notes.some(n => e.n.includes(n.midi));
         for (let x = 1; x <= nE; x++) for (let y = 1; y <= nP; y++) D[x][y] = Math.max(D[x - 1][y], D[x][y - 1], mt(E[x - 1], P[y - 1]) ? D[x - 1][y - 1] + 1 : 0);

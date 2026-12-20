@@ -741,20 +741,21 @@ function pieces() {
     const seq = line('D4 G3:0.5 A3:0.5 B3:0.5 C4:0.5 D4 G3 G3 E4 C4:0.5 D4:0.5 E4:0.5 F#4:0.5 G4 G3 G3 C4 D4:0.5 C4:0.5 B3:0.5 A3:0.5 B3 C4:0.5 B3:0.5 A3:0.5 G3:0.5 F#3 G3:0.5 A3:0.5 B3:0.5 G3:0.5 B3 A3:2', 1);
     L.push({ id: 'pd-minuetto-sol', titolo: 'Minuetto in Sol', autore: 'C. Petzold (melodia, battute 1–8)', livello: 1, tempo: 90, scopo: 'Crome e semiminime in 3/4, prima posizione. Classico dei metodi.', xml: xmlFromSeq('Minuetto in Sol', seq, { tempo: 90, beats: 3, fifths: 1, composer: 'C. Petzold' }) });
   }
-  // Per Elisa (Beethoven), tema, arrangiamento semplice con i bassi
+  // Per Elisa (Beethoven), tema, come la suona Danilo: melodia + arpeggio del basso (la mano sinistra del piano),
+  // tutto in semicrome; sotto il Si usa il Si della 5ª corda (II tasto), non il Mi a vuoto
   {
-    const q16 = 0.25, d8 = 0.75;
+    const q = 0.25;
     const seq = [].concat(
-      line('E4 D#4', q16),
-      line('E4 D#4 E4 B3 D4 C4', q16),
-      [ev(d8, n('A2'), n('A3'))], line('C3 E3 A3', q16),
-      [ev(d8, n('E2'), n('B3'))], line('E3 G#3 B3', q16),
-      [ev(d8, n('A2'), n('C4'))], line('E3 E4 D#4', q16),
-      line('E4 D#4 E4 B3 D4 C4', q16),
-      [ev(d8, n('A2'), n('A3'))], line('C3 E3 A3', q16),
-      [ev(d8, n('E2'), n('B3'))], line('E3 C4 B3', q16),
-      [ev(1.5, n('A2'), n('A3'))]);
-    L.push({ id: 'pd-per-elisa', titolo: 'Per Elisa (tema)', autore: 'L. van Beethoven, arr. semplice', livello: 2, tempo: 60, scopo: 'Il tema famoso: melodia sui cantini, bassi a vuoto sulla 5ª e 6ª corda.', xml: xmlFromSeq('Per Elisa (tema)', seq, { tempo: 60, beats: 3, beatType: 8, pickup: 0.5, composer: 'L. van Beethoven' }) });
+      line('E4 D#4', q),
+      line('E4 D#4 E4 B3 D4 C4', q),
+      [ev(q, n('A2'), n('A3'))], line('E3 A3 C3 E3 A3', q),
+      [ev(q, n('B2'), n('B3'))], line('E3 G#3 E3 G#3 B3', q),
+      [ev(q, n('A2'), n('C4'))], line('E3 A3 E3 E4 D#4', q),
+      line('E4 D#4 E4 B3 D4 C4', q),
+      [ev(q, n('A2'), n('A3'))], line('E3 A3 C3 E3 A3', q),
+      [ev(q, n('B2'), n('B3'))], line('E3 G#3 E3 C4 B3', q),
+      [ev(q, n('A2'), n('A3'))], line('E3', q), line('A3', 1));
+    L.push({ id: 'pd-per-elisa', titolo: 'Per Elisa (tema)', autore: 'L. van Beethoven, versione di Danilo', livello: 2, tempo: 60, scopo: 'Il tema con l’arpeggio del basso, come lo suoni tu: melodia sui cantini, basso La a vuoto e Si sulla 5ª corda.', xml: xmlFromSeq('Per Elisa (tema)', seq, { tempo: 60, beats: 3, beatType: 8, pickup: 0.5, composer: 'L. van Beethoven' }) });
   }
   // Romance anonima ("Giochi proibiti", "Spanish Romance"), completa: trascritta dall'edizione di Yuichi Nakatani
   // (IMSLP, pubblico dominio). Terzine melodia (a) + due voci interne, basso col pollice. Tolta l'acciaccatura di b. 5.
