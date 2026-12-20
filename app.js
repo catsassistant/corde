@@ -342,7 +342,7 @@ const Studio = {
   range() { const n = this.score.measures.length; let a = Math.max(1, Math.min(n, +$('da').value || 1)), b = Math.max(a, Math.min(n, +$('a').value || n)); return (a === 1 && b === n) ? null : [a - 1, b - 1]; },
   async draw() {
     const box = $('score');
-    $('vista').textContent = this.view === 'spartito' ? 'Tablatura' : 'Spartito';
+    $('vista').textContent = this.view === 'spartito' ? 'Solo tablatura' : 'Spartito + tablatura';
     if (this.view === 'spartito' && this.xml && window.opensheetmusicdisplay) {
       box.innerHTML = '';
       const div = document.createElement('div'); box.append(div);
