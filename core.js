@@ -836,6 +836,16 @@ function posizioni(score) {
 
 /* aggiunge sotto il pentagramma il rigo TAB (6 linee, numeri dei tasti) a uno spartito che non ce l'ha.
    Le note del rigo 2 sono copie con corda/tasto (da quelle del file o dal calcolo delle posizioni); il parser le ignora. */
+// accordatura (corda 6..1 in MIDI) ricavata dalle note che hanno già corda e tasto nel file: Re calante, capo… altrimenti standard
+function accordatura(notes) {
+  const std = [40, 45, 50, 55, 59, 64];
+  return std.map((t, k) => {
+    const s = 6 - k, cnt = {};
+    for (const n of notes) if (n.string === s && n.fret >= 0) { const o = n.midiW - n.fret; cnt[o] = (cnt[o] || 0) + 1; }
+    const best = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0];
+    return best != null && Math.abs(best - t) <= 7 ? +best : t;
+  });
+}
 function addTab(xml, notes, DOMParserImpl) {
   const P = DOMParserImpl || root.DOMParser, doc = new P().parseFromString(xml, 'application/xml'), score = doc.documentElement;
   if (!score || !/score-partwise/.test(score.localName) || /<sign>\s*TAB\s*<\/sign>/.test(xml)) return xml;
@@ -859,7 +869,7 @@ function addTab(xml, notes, DOMParserImpl) {
       const tab = mk('clef'); tab.setAttribute('number', '2'); tab.append(mk('sign', 'TAB'), mk('line', '5'));
       const lastClef = kids(a, 'clef').pop(); a.insertBefore(tab, lastClef.nextSibling);
       const sd = mk('staff-details'); sd.setAttribute('number', '2'); sd.append(mk('staff-lines', '6'));
-      [40, 45, 50, 55, 59, 64].forEach((t, k) => { const tu = mk('staff-tuning'); tu.setAttribute('line', String(k + 1)); tu.append(mk('tuning-step', STEPS[t % 12]), mk('tuning-octave', String(Math.floor(t / 12) - 1))); sd.append(tu); });
+      accordatura(notes).forEach((t, k) => { const tu = mk('staff-tuning'); tu.setAttribute('line', String(k + 1)); tu.append(mk('tuning-step', STEPS[t % 12])); if ([1, 3, 6, 8, 10].includes(t % 12)) tu.append(mk('tuning-alter', '1')); tu.append(mk('tuning-octave', String(Math.floor(t / 12) - 1))); sd.append(tu); });
       a.insertBefore(sd, tab.nextSibling);
     } else for (const a of kids(m, 'attributes')) for (const cl of kids(a, 'clef')) if (!cl.getAttribute('number')) cl.setAttribute('number', '1');
     let cur = 0, lastOnset = 0; const copie = [];
@@ -900,6 +910,6 @@ function addTab(xml, notes, DOMParserImpl) {
   return new XMLSerializer().serializeToString(doc);
 }
 
-const api = { pieces, TUNING, noteName, mtof, parseMusicXML, parseMIDI, unzipFirstXML, playOrder, expand, assignFrets, renderNotes, pluck, click, toEvents, spectro, features, onsets, dtw, analyze, exercises, xmlFromSeq, resample, SR, posizioni, accordo, addTab };
+const api = { pieces, TUNING, noteName, mtof, parseMusicXML, parseMIDI, unzipFirstXML, playOrder, expand, assignFrets, renderNotes, pluck, click, toEvents, spectro, features, onsets, dtw, analyze, exercises, xmlFromSeq, resample, SR, posizioni, accordo, addTab, accordatura };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Corde = api;
 })(typeof window !== 'undefined' ? window : globalThis);
