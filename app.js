@@ -316,7 +316,10 @@ const Studio = {
       }
       if (this.id !== id) return;
       C.assignFrets(this.score.notes); this.xmlTab = null;
-      this.posiz = C.posizioni(this.score);
+      { const cd = C.capoDa(this.score.notes); this.capo = this.item.capo != null ? +this.item.capo : cd.capo; this.reCalante = cd.reCalante;
+        const acc = [this.capo ? `Capo al ${this.capo}° tasto` : '', this.reCalante ? 'Re calante (6ª corda in Re)' : ''].filter(Boolean).join(' · ');
+        if (acc) $('sSotto').textContent = [$('sSotto').textContent, acc].filter(Boolean).join(' · '); }
+      this.posiz = C.posizioni(this.score, this.capo);
       Lezione.mostra();
       const nm = this.score.measures.length;
       $('da').max = $('a').max = nm; $('da').value = 1; $('a').value = nm;
@@ -1533,7 +1536,7 @@ const Repo = {
           const old = (await Store.get('brani/' + id)) || {};
           const doc = { ...old, titolo: e.titolo || r.score.title || e.file, autore: e.autore || r.score.composer || '', categoria: e.categoria === 'metodo' ? 'metodo' : 'repertorio', ordine: e.ordine ?? null,
             stato: old.stato || 'da iniziare', bpmObiettivo: e.bpm || old.bpmObiettivo || Math.round(r.score.tempo) || 72, tipo: r.kind, aggiunto: old.aggiunto || dayStr(), battute: old.battute || null,
-            note: r.score.notes.length, misure: r.score.measures.length, origine: 'repo', file: e.file, scopo: e.scopo || old.scopo || '', consigli: Array.isArray(e.consigli) ? e.consigli : (old.consigli || []) };
+            note: r.score.notes.length, misure: r.score.measures.length, origine: 'repo', file: e.file, scopo: e.scopo || old.scopo || '', consigli: Array.isArray(e.consigli) ? e.consigli : (old.consigli || []), ...(e.capo != null ? { capo: +e.capo } : {}) };
           await Store.set('brani/' + id, doc); n++;
         } catch (x) { err.push(`${(e && (e.titolo || e.file)) || '?'}: ${x.message || x}`); }
       }

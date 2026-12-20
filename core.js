@@ -818,14 +818,14 @@ function accordo(notes) {
   if (!best || best.sc < 0.2) return null;
   return { nome: RADICI[best.r] + best.t.nome, sigla: SIGLE[best.r] + best.t.sig, r: best.r, terza: w[(best.r + best.t.iv[1]) % 12] > 0 };
 }
-function posizioni(score) {
+function posizioni(score, capo = 0) {
   const prima = [];
   const out = score.measures.map((m, i) => {
     const ns = score.notes.filter(n => n.measure === i), dots = [], seen = new Set();
     for (const n of ns) { if (!n.string || n.fret < 0) continue; const k = n.string + ':' + n.fret; if (!seen.has(k)) { seen.add(k); dots.push({ s: n.string, f: n.fret }); } }
     // solo melodia (niente basso sotto il Sol della 3ª e niente note insieme): nessun accordo
     const insieme = ns.some(n => ns.some(z => z !== n && Math.abs(z.startQ - n.startQ) < 1e-6));
-    const a = ns.some(n => n.midi < 55) || insieme ? accordo(ns) : null;
+    const a = ns.some(n => n.midi < 55 + capo) || insieme ? accordo(capo ? ns.map(n => ({ ...n, midi: n.midi - capo })) : ns) : null; // col capo il nome è quello della forma che fa la mano
     // senza la terza (es. La-Mi-La) maggiore o minore è ambiguo: tengo quello dell'ultimo accordo con la stessa radice
     if (a && !a.terza) for (let j = i - 1; j >= 0; j--) { const q = prima[j]; if (q && q.r === a.r && q.terza) { a.nome = q.nome; a.sigla = q.sigla; break; } }
     prima[i] = a;
@@ -845,6 +845,14 @@ function accordatura(notes) {
     const best = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0];
     return best != null && Math.abs(best - t) <= 7 ? +best : t;
   });
+}
+// capo e Re calante ricavati dall'accordatura del file (altezze reali, tasti relativi al capo)
+function capoDa(notes) {
+  const std = [40, 45, 50, 55, 59, 64], acc = accordatura(notes), d = acc.map((t, k) => t - std[k]);
+  const k = d[1]; if (d.slice(1).some(x => x !== k) || k < 0 || k > 12) return { capo: 0, reCalante: false, acc };
+  if (d[0] === k) return { capo: k, reCalante: false, acc };
+  if (d[0] === k - 2) return { capo: k, reCalante: true, acc };
+  return { capo: 0, reCalante: false, acc };
 }
 function addTab(xml, notes, DOMParserImpl) {
   const P = DOMParserImpl || root.DOMParser, doc = new P().parseFromString(xml, 'application/xml'), score = doc.documentElement;
@@ -910,6 +918,6 @@ function addTab(xml, notes, DOMParserImpl) {
   return new XMLSerializer().serializeToString(doc);
 }
 
-const api = { pieces, TUNING, noteName, mtof, parseMusicXML, parseMIDI, unzipFirstXML, playOrder, expand, assignFrets, renderNotes, pluck, click, toEvents, spectro, features, onsets, dtw, analyze, exercises, xmlFromSeq, resample, SR, posizioni, accordo, addTab, accordatura };
+const api = { pieces, TUNING, noteName, mtof, parseMusicXML, parseMIDI, unzipFirstXML, playOrder, expand, assignFrets, renderNotes, pluck, click, toEvents, spectro, features, onsets, dtw, analyze, exercises, xmlFromSeq, resample, SR, posizioni, accordo, addTab, accordatura, capoDa };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Corde = api;
 })(typeof window !== 'undefined' ? window : globalThis);
