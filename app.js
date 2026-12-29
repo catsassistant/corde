@@ -687,6 +687,7 @@ const Live = {
   async start() {
     const st = Studio; if (!st.score || this.on) return;
     st.stopAll(); st.active(); avvisoOff();
+    const nuovo = $('liveNuovo').checked && !this.wantTara && $('liveMode').value === 'aspetta';
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
     catch { avviso(inClaude() ? 'Qui dentro claude.ai il microfono è bloccato: apri Corde dal browser (catsassistant.github.io/corde).' : 'Microfono non disponibile: controlla il permesso del browser.'); logProblema('microfono negato (dal vivo)'); return; }
@@ -705,7 +706,7 @@ const Live = {
     let stops = null; if (st.osmd && !tara) { try { stops = st.cursorStops(played); st.osmd.cursor.show(); } catch { stops = null; } }
     Object.assign(this, { on: true, stream, src, anS, anL, sr, played, groups, els, stops, pos: 0, cpos: 0, mode: tara ? 'tara' : $('liveMode').value, taraRes: {}, bpm: +$('bpm').value,
       fS: new Float32Array(anS.frequencyBinCount), fL: new Float32Array(anL.frequencyBinCount), prevS: null, flux: [], ring: [], pending: [], conf: null, lastOn: 0, results: [], t0: 0,
-      sensName: tara ? 'alta' : $('liveSens').value, sens: { ...(SENS[tara ? 'alta' : $('liveSens').value] || SENS.media), lev: tara ? SENS.alta.lev : Tara.onsetLev($('liveSens').value) }, cal: [], calUntil: ctx.currentTime + 1.2, nfS: null, nfL: null, nfLev: -100, levHist: [] });
+      nuovo, sensName: tara || nuovo ? 'alta' : $('liveSens').value, sens: { ...(SENS[tara || nuovo ? 'alta' : $('liveSens').value] || SENS.media), lev: tara ? SENS.alta.lev : Tara.onsetLev(nuovo ? 'alta' : $('liveSens').value) }, cal: [], calUntil: ctx.currentTime + 1.2, nfS: null, nfL: null, nfLev: -100, levHist: [] });
     try { localStorage.setItem('corde-sens', $('liveSens').value); } catch {}
     // registro anche l'audio della prova, per la diagnosi (si scarica alla fine se serve)
     this.log = []; this.tStart = ctx.currentTime; this.recChunks = []; this.diag = null;
@@ -720,14 +721,14 @@ const Live = {
       this.countIn = out; this.spq = spq;
     }
     this.show('Silenzio un attimo: misuro il rumore…');
-    this.zeroDa = null; this.tun = []; this.tunS = {}; this.tunMed = 0; this.ev = []; this.evConf = null; this.cand = null; this.miss = 0; this.taraC = Tara.get(); this.wakeOn();
+    this.zeroDa = null; this.tun = []; this.tunS = {}; this.tunMed = 0; this.ev = []; this.evConf = null; this.cand = null; this.miss = 0; this.taraC = Tara.get(); if (this.nuovo) this.segInit(); this.wakeOn();
     this.timer = setInterval(() => this.tick(), 10);
   },
   stop(silent) {
     if (!this.on) return;
     this.on = false; clearInterval(this.timer);
     try { this.wake && this.wake.release(); } catch {} this.wake = null;
-    try { if (this.rec && this.rec.state !== 'inactive') { const chunks = this.recChunks, info = { quando: new Date().toISOString(), brano: Studio.item && Studio.item.titolo, modo: this.mode, sens: this.sensName, calcoloMs: +(this.calc || 0).toFixed(2), rumore: Math.round(this.nfLev), taratura: Tara.get(), pos: this.pos, note: this.groups.length, attacchi: this.log };
+    try { if (this.rec && this.rec.state !== 'inactive') { const chunks = this.recChunks, info = { quando: new Date().toISOString(), brano: Studio.item && Studio.item.titolo, modo: this.mode, ascolto: this.nuovo ? CREATURA.nome : 'classico', sens: this.sensName, calcoloMs: +(this.calc || 0).toFixed(2), rumore: Math.round(this.nfLev), taratura: Tara.get(), pos: this.pos, note: this.groups.length, attacchi: this.log };
       this.rec.onstop = () => { this.diag = { blob: new Blob(chunks, { type: this.rec.mimeType || 'audio/webm' }), info }; $('diagBtn').classList.remove('hide'); Prove.salva(this.diag); }; this.rec.stop(); } } catch {}
     try { this.stream.getTracks().forEach(t => t.stop()); this.src.disconnect(); } catch {}
     $('liveBtn').textContent = 'Suona dal vivo'; $('liveBtn').disabled = false; $('livePanel').classList.add('hide');
@@ -943,6 +944,7 @@ const Live = {
       else if (now - this.zeroDa > 1 && !this.zeroAvviso) { this.zeroAvviso = true; avviso('Il telefono ha tolto il microfono a Corde (schermo spento o app in secondo piano). Tieni Corde aperta e lo schermo acceso, poi ricomincia.'); logProblema('microfono muto (zeri)', Math.round(now - this.tStart) + ' s'); this.log.push({ t: +(now - this.tStart).toFixed(2), via: 'microfono muto' }); }
       return;
     } else if (this.zeroDa != null) { this.zeroDa = null; this.zeroAvviso = false; avvisoOff(); this.wakeOn(); }
+    const X = this.nuovo ? CREATURA.geni : { salto: 2.2, saltoMin: 60, cresce: 2.5, prima: 0.09, riposo: 0.12, volume: 0, attesa: 0.11, rete: 6 };
     this.levHist.push({ t: now, lev }); while (this.levHist.length && now - this.levHist[0].t > 0.3) this.levHist.shift();
     const pct = v => Math.max(0, Math.min(100, (v + 90) * 1.25));
     $('liveLvl').style.width = pct(lev) + '%';
@@ -971,11 +973,11 @@ const Live = {
     this.prevS = Float32Array.from(this.fS);
     this.flux.push(fx); if (this.flux.length > 60) this.flux.shift();
     const med = this.flux.slice().sort((a, b) => a - b)[Math.floor(this.flux.length / 2)] || 0;
-    const thr = Math.max(med * 2.2, 60 * nb / 100);
+    const thr = Math.max(med * X.salto, X.saltoMin * nb / 100);
     // 3) un attacco: il flusso salta, il livello supera il rumore ed è appena cresciuto (che sia una nota lo decide judge, dai toni)
-    if (fx > thr && now - this.lastOn > 0.12 && pk > this.nfLev + this.sens.lev && lev - before >= 2.5) {
+    if (fx > thr && now - this.lastOn > X.riposo && pk > this.nfLev + this.sens.lev + X.volume && lev - before >= X.cresce) {
       this.lastOn = now; if (this.conf) this.verifica(big(), now, true);
-      const pre = lin((this.ring.find(r => r.t >= now - 0.09) || this.ring[0]).db);
+      const pre = lin((this.ring.find(r => r.t >= now - X.prima) || this.ring[0]).db);
       this.pending.push({ t: now, pre, lev: lev - this.nfLev });
       Studio.active();
     }
@@ -985,7 +987,7 @@ const Live = {
       if (p && Math.abs(p.cents - e.cents) <= 25 && p.a > e.a * 0.18) { this.ev.push({ t: e.t, n: e.n }); if (this.ev.length > 5) this.ev.shift(); }
     }
     // giudica gli attacchi dopo 110 ms
-    while (this.pending.length && now - this.pending[0].t >= 0.11) { const o = this.pending.shift(), r = this.ring.find(r => r.t >= o.t + 0.05); this.onset(o, big(), r && now - r.t >= 0.04 ? lin(r.db) : null); }
+    while (this.pending.length && now - this.pending[0].t >= X.attesa) { const o = this.pending.shift(), r = this.ring.find(r => r.t >= o.t + 0.05); this.onset(o, big(), r && now - r.t >= 0.04 ? lin(r.db) : null); }
     // 4) rete di sicurezza (al tuo passo e taratura): se l'attacco mi è sfuggito ma la nota attesa ora c'è
     //    ed è cresciuta di almeno 6 dB rispetto a 0,2 s fa, la conto lo stesso
     if ((this.mode === 'aspetta' || this.mode === 'tara') && this.nt % 5 === 0 && !this.pending.length && !this.conf && now - (this.acceptedAt || 0) > 0.25 && now - this.lastOn > 0.15 && pk > this.nfLev + this.sens.lev) {
@@ -997,7 +999,7 @@ const Live = {
         for (const cg of rip && this.groups[this.pos + 1] ? [g, this.groups[this.pos + 1]] : [g]) {
           const nn = cg.notes[cg.notes.length > 1 ? 1 : 0], th = this.mode === 'tara' ? { snr: SENS.alta.snr, harm: [1, 2, 3, 4] } : Tara.forNote(nn, this.sensName);
           const bd = this.band(pre, post, nn.midi, th.harm);
-          if (bd.rise >= 6 && bd.snr >= th.snr && this.judge(pre, post, cg, mid).ok) { this.lastOn = now; this.onset({ t: now, pre, lev: lev - this.nfLev, via: 'presenza' }, post, mid); break; }
+          if (bd.rise >= X.rete && bd.snr >= th.snr && this.judge(pre, post, cg, mid).ok) { this.lastOn = now; this.onset({ t: now, pre, lev: lev - this.nfLev, via: 'presenza' }, post, mid); break; }
         }
       }
     }
@@ -1171,6 +1173,72 @@ const Live = {
   }
 };
 
+/* ---------------- Ascolto nuovo (prova): la creatura ----------------
+   Segue lo spartito tenendo vive tutte le ipotesi su dove sei; i suoi 31 geni sono stati scelti allenandola sulle registrazioni di Danilo (29/12/2026).
+   Vale solo in "Aspetta me" e solo se l'interruttore è acceso. L'ascolto classico resta identico. */
+const CREATURA = { nome: 'creatura 1', geni: {segui: 1, schiaccia: 0.6, spiega: 0.1, attesa: 0.11, tenuta: 0.12, fermo: 25, resta: 0.1, salto: 2.2, saltoMin: 90, cresce: 0, prima: 0.06, cala: 0.3, togli: 0.85, stonatura: 30, forza: 0, riposo: 0.12, volume: 0, rete: 99, falso: 2, peso: 8, meta: 0.25, misto: 0, pieno: 0.8, sbaglio: 2, ritmo: 1.2, pausa: 0.2, ripeti: 5, salta: 1.8, lontano: 14, margine: 0.5, margineSalto: 1.5, finestra: 8192} };
+{
+  const PAR = CREATURA.geni;
+  Live.dimentica = function (g) { this.results = this.results.filter(x => !g.notes.some(n => n.k === x.k && n.midi === x.midi && n.startQ === x.startQ)); };
+  Live.cursoreDaCapo = function () { const st = Studio; this.cpos = 0; try { if (st.osmd && this.stops) st.osmd.cursor.reset(); } catch {} };
+  const LOG0 = -1e9;
+  Live.segInit = function () { const n = this.groups.length; this.sg = { A: new Float64Array(n + 1).fill(LOG0), T: new Float64Array(n + 1).fill(-1), storia: [], spq: 60 / (this.bpm || 80), dt: [], tpl: new Map(), alt: [...new Set(this.groups.flatMap(g => g.notes.map(x => x.midi)))] }; this.sg.A[0] = 0; };
+  /* quali note spiegano l'energia nuova (stessa scomposizione in pettini, su tutte le note del brano vicine e i loro vicini) */
+  Live.segNote = function (pre, post) {
+    const S = this.sg, binHz = this.sr / this.anL.fftSize, kLo = Math.ceil(60 / binHz), K = Math.floor(3000 / binHz) - kLo + 1, p = PAR.schiaccia;
+    const x = new Float64Array(K); let xx = 0; for (let k = 0; k < K; k++) { const v = Math.max(0, Math.pow(post[k + kLo], p) - PAR.togli * Math.pow(pre[k + kLo], p)); x[k] = v; xx += v * v; }
+    const c = []; for (const m of S.alt) for (const d of [0, -1, 1]) if (!c.includes(m + d)) c.push(m + d);
+    const T = c.map(m => { const f0 = this.fq(m), key = m + '_' + f0.toFixed(1); let t = S.tpl.get(key); if (t) return t; t = new Float64Array(K); for (let h = 1; h <= 16 && f0 * h < 3000; h++) { const q = f0 * h / binHz - kLo, sg = 1.3 + q * 0.003, w = Math.pow(h, -PAR.cala); for (let k = Math.max(0, Math.floor(q - 3 * sg)); k <= Math.min(K - 1, Math.ceil(q + 3 * sg)); k++) t[k] += w * Math.exp(-0.5 * ((k - q) / sg) ** 2); } let n = 0; for (let k = 0; k < K; k++) { t[k] = Math.pow(t[k], p); n += t[k] * t[k]; } n = Math.sqrt(n) || 1; for (let k = 0; k < K; k++) t[k] /= n; if (S.tpl.size > 400) S.tpl.clear(); S.tpl.set(key, t); return t; });
+    // scelgo prima le 14 note piu' promettenti, poi divido l'energia fra loro
+    const X = T.map(t => { let s = 0; for (let k = 0; k < K; k++) s += t[k] * x[k]; return s; });
+    const id = X.map((_, i) => i).sort((a, b) => X[b] - X[a]).slice(0, 14), C = id.length, a = new Float64Array(C).fill(Math.sqrt(xx / C) || 1e-9), M = id.map(i => id.map(j => { let s = 0; const u = T[i], v = T[j]; for (let k = 0; k < K; k++) s += u[k] * v[k]; return s; }));
+    for (let it = 0; it < 60; it++) for (let i = 0; i < C; i++) { let d = 1e-12; for (let j = 0; j < C; j++) d += M[i][j] * a[j]; a[i] *= X[id[i]] / d; }
+    let rr = 0; for (let k = 0; k < K; k++) { let y = 0; for (let i = 0; i < C; i++) y += a[i] * T[id[i]][k]; rr += (x[k] - y) ** 2; }
+    const q = {}; let mx = 1e-12, tot = 1e-12, top = null; id.forEach((i, j) => { const v = a[j] * a[j]; q[c[i]] = v; tot += v; if (v > mx) { mx = v; top = c[i]; } });
+    return { q, mx, tot, top, fit: 1 - rr / (xx || 1e-12) };
+  };
+  const vecchioOnset = Live.onset, vecchiaVerifica = Live.verifica;
+  Live.onset = function (o, post, mid) {
+    if (!this.nuovo) return vecchioOnset.call(this, o, post, mid);
+    const e = this.segNote(o.pre, post), l = { t: +(o.t - this.tStart).toFixed(2), pos: this.pos, top: e.top, fit: +e.fit.toFixed(2) }; this.log.push(l);
+    if (e.fit < PAR.spiega || e.top == null) { l.no = 'non e\' una nota'; return; }
+    const b = this.band(o.pre, post, e.top); l.snr = Math.round(b.snr); if (b.snr < this.sens.snr + PAR.forza) { l.no = 'debole'; return; }
+    const p = this.pitch(post, e.top); if (!p || Math.abs(p.cents) > PAR.stonatura) { l.no = 'stonata'; return; }
+    this.conf = { seg: true, o, e, p, l, at: Audio.ctx.currentTime };
+  };
+  Live.verifica = function (spec, now, forzata) {
+    const c = this.conf; if (!c) return; if (!c.seg) return vecchiaVerifica.call(this, spec, now, forzata);
+    if (!forzata && now - c.at < PAR.tenuta) return; this.conf = null;
+    if (now - c.at > 0.02) { const p = this.pitch(spec, c.e.top, c.p.h); if (!p || p.a < c.p.a * PAR.resta || Math.abs(p.cents - c.p.cents) > PAR.fermo) { c.l.no = 'non resta ferma'; return; } }
+    this.segPasso(c.o.t, c.e, c.p, c.l);
+  };
+  Live.segPasso = function (t, e, p, l) {
+    const S = this.sg, G = this.groups, n = G.length, A = S.A, N = new Float64Array(n + 1), T = new Float64Array(n + 1), B = new Int16Array(n + 1).fill(-1), buona = new Uint8Array(n + 1);
+    // B = da dove vengo (-1: resto dov'ero, il suono non era una nota dello spartito)
+    for (let i = 0; i <= n; i++) { N[i] = A[i] - PAR.falso; T[i] = S.T[i]; }
+    let bestJ = 0; for (let i = 1; i <= n; i++) if (A[i] > A[bestJ]) bestJ = i;
+    for (let i = 1; i <= n; i++) {
+      const g = G[i - 1]; let m = 0, q = 0; for (const x of g.notes) { const v = e.q[x.midi] || 0; q += v; m += Math.min(1, v / e.mx / PAR.pieno); } m /= g.notes.length;
+      const s = PAR.misto * m + (1 - PAR.misto) * q / e.tot; let ob = PAR.peso * (s - PAR.meta), ok = s >= PAR.meta; if (ob < -PAR.sbaglio) ob = -PAR.sbaglio;
+      const prova = (j, costo) => { if (A[j] <= LOG0 / 2) return; let v = A[j] + ob - costo; if (j > 0 && i > j && S.T[j] > 0 && PAR.ritmo > 0) { const at = (g.q - G[j - 1].q) * S.spq, r = Math.log2(Math.max(0.03, t - S.T[j]) / Math.max(0.03, at)); v -= PAR.ritmo * Math.min(2.5, r * r * (r > 0 ? PAR.pausa : 1)); } if (v > N[i]) { N[i] = v; T[i] = t; B[i] = j; buona[i] = ok ? 1 : 0; } };
+      prova(i - 1, 0); prova(i, PAR.ripeti); for (let d = 2; d <= 4 && i - d >= 0; d++) prova(i - d, PAR.salta * (d - 1)); if (Math.abs(i - bestJ) > 1) prova(bestJ, PAR.lontano);
+    }
+    let b = 0; for (let i = 1; i <= n; i++) if (N[i] > N[b]) b = i;
+    let sec = LOG0; for (let i = 0; i <= n; i++) if (i !== b && N[i] > sec) sec = N[i];
+    const mx = N[b]; for (let i = 0; i <= n; i++) N[i] = Math.max(LOG0, N[i] - mx); S.A = N; S.T = T; S.storia.push({ B, buona, t }); if (S.storia.length > 12) S.storia.shift();
+    l.stato = b - 1; l.margine = +(mx - sec).toFixed(1);
+    if (B[b] < 0 || !buona[b]) { if (this.groups[this.pos] && !buona[b]) this.flash(this.groups[this.pos]); return; }
+    const salto = b - 1 - this.pos; if (mx - sec < (salto === 0 ? PAR.margine : PAR.margineSalto)) return;
+    this.impara(e.top, p.cents);
+    // ripercorro la strada migliore: le note combaciate diventano giuste, quelle scavalcate mancano
+    const cam = new Set(); let i = b, ult = null; for (let h = S.storia.length - 1; h >= 0 && i > 0; h--) { const w = S.storia[h], j = w.B[i]; if (j < 0) continue; if (w.buona[i]) { cam.add(i); if (ult && ult.i > i && ult.i - i <= 2) { const dq = G[ult.i - 1].q - G[i - 1].q, dt = ult.t - w.t; if (h >= S.storia.length - 3 && dq > 0 && dt > 0) { S.dt.push(dt / dq); if (S.dt.length > 7) S.dt.shift(); } } ult = { i, t: w.t }; } if (j >= i) { if (j > i) break; continue; } i = j; }
+    if (S.dt.length >= 2) S.spq = Math.max(0.1, Math.min(4, med(S.dt)));
+    if (salto < -1) for (let k = b - 1; k < n; k++) { this.dimentica(G[k]); G[k].done = false; G[k].status = null; Studio.paint(this.els[this.keyOf(G[k])], null); } // sei tornato indietro: ricomincio da li'
+    for (let k = Math.max(0, b - 25); k < b; k++) { const g = G[k]; if (cam.has(k + 1)) { if (!g.done || g.status === 'manca') { this.dimentica(g); this.mark(g, 'ok'); } } else if (!g.done && k >= this.pos) this.mark(g, 'manca'); }
+    this.acceptedAt = t; if (b - 1 < this.pos) this.cursoreDaCapo(); this.pos = b - 1; this.miss = 0; this.next();
+  };
+}
+
 /* allena le battute difficili: una battuta alla volta, a tempo, e la velocità sale quando viene pulita */
 /* diagramma della mano sinistra (corde verticali, 6ª a sinistra): pallini sui tasti, o sulle corde a vuoto usate */
 function diagramma(p, k) {
@@ -1261,6 +1329,8 @@ $('cambiBtn').onclick = () => Drill.startCambi();
 $('taraBtn').onclick = () => { Live.wantTara = true; Live.start(); };
 { const t = Tara.get(); if (t) $('taraInfo').textContent = `Tarata il ${new Date(t.data).toLocaleDateString('it-IT')}.`; }
 $('liveBtn').onclick = () => Live.start();
+try { $('liveNuovo').checked = localStorage.getItem('corde-nuovo') === '1'; } catch {}
+$('liveNuovo').onchange = () => { try { localStorage.setItem('corde-nuovo', $('liveNuovo').checked ? '1' : '0'); } catch {} };
 $('liveStop').onclick = () => { Drill.stopAll(); Live.stop(); };
 $('liveSkip').onclick = () => Live.skip();
 $('diagBtn').onclick = () => {
