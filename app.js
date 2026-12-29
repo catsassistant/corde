@@ -728,7 +728,7 @@ const Live = {
     this.on = false; clearInterval(this.timer);
     try { this.wake && this.wake.release(); } catch {} this.wake = null;
     try { if (this.rec && this.rec.state !== 'inactive') { const chunks = this.recChunks, info = { quando: new Date().toISOString(), brano: Studio.item && Studio.item.titolo, modo: this.mode, sens: this.sensName, calcoloMs: +(this.calc || 0).toFixed(2), rumore: Math.round(this.nfLev), taratura: Tara.get(), pos: this.pos, note: this.groups.length, attacchi: this.log };
-      this.rec.onstop = () => { this.diag = { blob: new Blob(chunks, { type: this.rec.mimeType || 'audio/webm' }), info }; $('diagBtn').classList.remove('hide'); }; this.rec.stop(); } } catch {}
+      this.rec.onstop = () => { this.diag = { blob: new Blob(chunks, { type: this.rec.mimeType || 'audio/webm' }), info }; $('diagBtn').classList.remove('hide'); Prove.salva(this.diag); }; this.rec.stop(); } } catch {}
     try { this.stream.getTracks().forEach(t => t.stop()); this.src.disconnect(); } catch {}
     $('liveBtn').textContent = 'Suona dal vivo'; $('liveBtn').disabled = false; $('livePanel').classList.add('hide');
     try { Studio.osmd && Studio.osmd.cursor.hide(); } catch {}
@@ -1560,6 +1560,70 @@ const Repo = {
   }
 };
 
+/* ---------------- Prove nell'archivio privato ----------------
+   Alla fine di "Suona dal vivo" l'audio e i dati vanno da soli in prove/ del repository degli spartiti. Solo se l'interruttore è acceso
+   e solo se GitHub conferma che il repository è PRIVATO. Senza rete la prova resta in coda sul dispositivo (al massimo 8). */
+const Prove = {
+  CODA: 'prove-coda/lista', MAX: 8, occupato: false,
+  attivo() { try { return localStorage.getItem('corde-prove') === '1' && !inClaude(); } catch { return false; } },
+  dice(t, avviso) { $('proveStato').textContent = t; $('proveLive').textContent = t; if (avviso) toast(t); },
+  mostra() { const on = this.attivo(); $('proveOn').checked = on; $('proveLive').classList.toggle('hide', !on); if (on) $('proveLive').textContent = 'Le prove si salvano da sole nel tuo archivio privato.'; },
+  b64(blob) { return new Promise((res, rej) => { const f = new FileReader(); f.onload = () => res(String(f.result).split(',')[1] || ''); f.onerror = () => rej(new Error('non riesco a leggere l\'audio')); f.readAsDataURL(blob); }); },
+  api(cfg, path, opt) { return fetch(`https://api.github.com/repos/${cfg.nome.split('/').map(encodeURIComponent).join('/')}${path}`, { cache: 'no-store', ...opt, headers: { Authorization: 'Bearer ' + cfg.token, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' } }); },
+  async privato(cfg) {
+    const r = await this.api(cfg, '');
+    if (r.status === 401) throw new Error('token non valido o scaduto');
+    if (r.status === 404) throw new Error('repository non trovato con questo token');
+    if (!r.ok) throw new Error('GitHub ha risposto ' + r.status);
+    if ((await r.json()).private !== true) throw new Error('il repository non è privato: non salvo niente');
+  },
+  async metti(cfg, path, content, msg) {
+    const r = await this.api(cfg, '/contents/' + path.split('/').map(encodeURIComponent).join('/'), { method: 'PUT', body: JSON.stringify({ message: msg, content }) });
+    if (r.status === 403 || r.status === 404) throw new Error('il token può solo leggere: serve "Contents: Read and write"');
+    if (r.status === 422) return; // c'è già: l'avevo mandata prima
+    if (!r.ok) throw new Error('GitHub ha risposto ' + r.status);
+  },
+  async salva(d) {
+    if (!this.attivo() || !d || d.info.modo === 'tara' || !d.info.attacchi.length || d.blob.size < 20000) return;
+    try {
+      const t = d.info.quando.slice(0, 19).replace(/[:T]/g, '-'), ext = d.blob.type.includes('ogg') ? 'ogg' : d.blob.type.includes('mp4') ? 'm4a' : 'webm';
+      const coda = (await Store.get(this.CODA)) || { l: [] };
+      coda.l.push({ nome: t, ext, audio: await this.b64(d.blob), info: d.info }); while (coda.l.length > this.MAX) coda.l.shift();
+      await Store.set(this.CODA, coda);
+    } catch (e) { this.dice('Prova non salvata: ' + (e.message || e), true); return; }
+    this.manda();
+  },
+  async manda() {
+    if (!this.attivo() || this.occupato) return;
+    const cfg = Repo.get(); if (!cfg.nome || !cfg.token) { this.dice('Per salvare le prove servono repository e token (pagina Brani).'); return; }
+    let coda = (await Store.get(this.CODA)) || { l: [] }; if (!coda.l.length) return;
+    if (!navigator.onLine) { this.dice(`Sei offline: ${coda.l.length} prove in attesa.`); return; }
+    this.occupato = true; let n = 0;
+    try {
+      this.dice('Salvo la prova…'); await this.privato(cfg);
+      while (coda.l.length) {
+        const p = coda.l[0], base = 'prove/' + p.nome.slice(0, 7) + '/' + p.nome;
+        await this.metti(cfg, base + '.' + p.ext, p.audio, 'Prova ' + p.nome);
+        await this.metti(cfg, base + '.json', await this.b64(new Blob([JSON.stringify(p.info)])), 'Prova ' + p.nome + ' (dati)');
+        coda = (await Store.get(this.CODA)) || { l: [] }; coda.l = coda.l.filter(x => x.nome !== p.nome); await Store.set(this.CODA, coda); n++;
+      }
+      this.dice(n === 1 ? 'Prova salvata nel tuo archivio privato.' : `${n} prove salvate nel tuo archivio privato.`, true);
+    } catch (e) { this.dice(`Prova in attesa: ${e.message || e}`, true); }
+    this.occupato = false;
+  },
+  init() {
+    if (inClaude()) return; this.mostra();
+    $('proveOn').onchange = async () => {
+      const on = $('proveOn').checked; try { localStorage.setItem('corde-prove', on ? '1' : '0'); } catch {}
+      this.mostra(); if (!on) { this.dice('Salvataggio spento.'); return; }
+      const cfg = Repo.get(); if (!cfg.nome || !cfg.token) { this.dice('Metti prima repository e token qui sopra.'); return; }
+      try { await this.privato(cfg); this.dice('Acceso: il repository è privato.'); } catch (e) { this.dice('Attenzione: ' + (e.message || e)); return; }
+      this.manda();
+    };
+    addEventListener('online', () => this.manda()); this.manda();
+  }
+};
+
 /* ---------------- Avvio ---------------- */
 function statusText() { return Store.mode === 'claude' ? 'Archivio: claude.ai' : 'Archivio: questo dispositivo'; }
 (async () => {
@@ -1571,8 +1635,9 @@ function statusText() { return Store.mode === 'claude' ? 'Archivio: claude.ai' :
   else { $('recLive').classList.add('hide'); $('liveBox').classList.add('hide'); $('recSteps').classList.remove('hide'); $('loadAudioLab').classList.add('main'); $('recHint').textContent = 'In claude.ai il microfono è bloccato, quindi si registra col telefono.'; }
   route();
   try { Repo.init(); } catch (e) { console.warn('repo', e.message); }
+  try { Prove.init(); } catch (e) { console.warn('prove', e.message); }
   if ('serviceWorker' in navigator && !inClaude() && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
 addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') Studio.savePractice(); else if (Live.on) Live.wakeOn(); });
-window.__Live = Live; window.__Audio = Audio; window.__Lezione = Lezione; window.__Studio = Studio;
+window.__Live = Live; window.__Audio = Audio; window.__Lezione = Lezione; window.__Studio = Studio; window.__Prove = Prove;
 }
