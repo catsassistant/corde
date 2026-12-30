@@ -322,6 +322,7 @@ const Studio = {
         const acc = [this.capo ? `Capo al ${this.capo}° tasto` : '', this.reCalante ? 'Re calante (6ª corda in Re)' : ''].filter(Boolean).join(' · ');
         if (acc) $('sSotto').textContent = [$('sSotto').textContent, acc].filter(Boolean).join(' · '); }
       this.posiz = C.posizioni(this.score, this.capo);
+      $('liveSenzaCapoL').classList.toggle('hide', !(this.capo > 0)); $('liveSenzaCapoN').textContent = this.capo || '';
       Lezione.mostra();
       const nm = this.score.measures.length;
       $('da').max = $('a').max = nm; $('da').value = 1; $('a').value = nm;
@@ -720,6 +721,9 @@ const Live = {
     const { ctx, sr, src, anS, anL } = this.collega(stream, nuovo);
     const tara = this.wantTara; this.wantTara = false;
     const played = tara ? { notes: [6, 5, 4, 3, 2, 1].map((c, i) => ({ midi: OPEN[c], string: c, fret: 0, startQ: i, measure: -1, inMeasureQ: i, durQ: 1 })) } : C.expand(st.score, $('ritornelli').checked, st.range());
+    // spartito col capotasto suonato senza: stesse forme, tutto piu' basso di tanti semitoni quanti sono i tasti del capo
+    this.giu = !tara && st.capo > 0 && $('liveSenzaCapo').checked ? st.capo : 0;
+    if (this.giu) played.notes = played.notes.map(n => ({ ...n, midi: n.midi - this.giu }));
     const groups = [];
     played.notes.forEach(n => { const g = groups[groups.length - 1]; if (g && Math.abs(g.q - n.startQ) < 1e-6) g.notes.push(n); else groups.push({ i: groups.length, q: n.startQ, notes: [n], tries: 0, done: false }); });
     // pulisci i colori di prima
@@ -750,7 +754,7 @@ const Live = {
     if (!this.on) return;
     this.on = false; clearInterval(this.timer);
     try { this.wake && this.wake.release(); } catch {} this.wake = null;
-    try { if (this.rec && this.rec.state !== 'inactive') { const chunks = this.recChunks, info = { quando: new Date().toISOString(), brano: Studio.item && Studio.item.titolo, modo: this.mode, ascolto: this.nuovo ? CREATURA.nome : 'classico', sens: this.sensName, calcoloMs: +(this.calc || 0).toFixed(2), rumore: Math.round(this.nfLev), taratura: Tara.get(), pos: this.pos, note: this.groups.length, attacchi: this.log };
+    try { if (this.rec && this.rec.state !== 'inactive') { const chunks = this.recChunks, info = { quando: new Date().toISOString(), brano: Studio.item && Studio.item.titolo, modo: this.mode, ascolto: this.nuovo ? CREATURA.nome : 'classico', senzaCapo: this.giu || 0, sens: this.sensName, calcoloMs: +(this.calc || 0).toFixed(2), rumore: Math.round(this.nfLev), taratura: Tara.get(), pos: this.pos, note: this.groups.length, attacchi: this.log };
       this.rec.onstop = () => { this.diag = { blob: new Blob(chunks, { type: this.rec.mimeType || 'audio/webm' }), info }; $('diagBtn').classList.remove('hide'); Prove.salva(this.diag); }; this.rec.stop(); } } catch {}
     try { this.stream.getTracks().forEach(t => t.stop()); this.src.disconnect(); } catch {}
     $('liveBtn').textContent = 'Suona dal vivo'; $('liveBtn').disabled = false; $('livePanel').classList.add('hide');
@@ -1360,6 +1364,8 @@ $('cambiBtn').onclick = () => Drill.startCambi();
 $('taraBtn').onclick = () => { Live.wantTara = true; Live.start(); };
 { const t = Tara.get(); if (t) $('taraInfo').textContent = `Tarata il ${new Date(t.data).toLocaleDateString('it-IT')}.`; }
 $('liveBtn').onclick = () => Live.start();
+try { $('liveSenzaCapo').checked = localStorage.getItem('corde-senzacapo') === '1'; } catch {}
+$('liveSenzaCapo').onchange = () => { try { localStorage.setItem('corde-senzacapo', $('liveSenzaCapo').checked ? '1' : '0'); } catch {} };
 try { $('liveNuovo').checked = localStorage.getItem('corde-nuovo') === '1'; } catch {}
 $('liveNuovo').onchange = () => { try { localStorage.setItem('corde-nuovo', $('liveNuovo').checked ? '1' : '0'); } catch {} };
 $('liveStop').onclick = () => { Drill.stopAll(); Live.stop(); };
