@@ -277,6 +277,8 @@ $('corde').querySelectorAll('button').forEach(b => b.onclick = () => Audio.note(
 /* ---------------- Audio: riproduzione ---------------- */
 const Audio = {
   ctx: null, src: null,
+  // motore audio nuovo di zecca: su Android quello vecchio puo' restare con l'orologio fermo
+  nuovo() { this.stop(); const v = this.ctx; this.ctx = null; if (v) { try { v.close().catch(() => {}); } catch {} } return this.get(); },
   get() { if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)(); if (this.ctx.state === 'suspended') this.ctx.resume(); return this.ctx; },
   play(f32, sr, onEnd) {
     const ctx = this.get(); this.stop();
@@ -684,6 +686,30 @@ const Tara = {
 };
 const Live = {
   on: false,
+  collega(stream) {
+    const ctx = Audio.nuovo(), sr = ctx.sampleRate, src = ctx.createMediaStreamSource(stream);
+    const anS = ctx.createAnalyser(); anS.fftSize = 1024; anS.smoothingTimeConstant = 0;
+    const anL = ctx.createAnalyser(); anL.fftSize = 8192; anL.smoothingTimeConstant = 0;
+    src.connect(anS); src.connect(anL); return { ctx, sr, src, anS, anL };
+  },
+  registra() { this.recChunks = []; const ch = this.recChunks; try { this.rec = new MediaRecorder(this.stream); this.rec.ondataavailable = e => e.data.size && ch.push(e.data); this.rec.start(1000); } catch { this.rec = null; } },
+  /* l'audio non parte (orologio fermo o microfono muto) mentre misuro la stanza: rifaccio tutto da capo, al massimo 3 volte */
+  async riparti(perche) {
+    if (this.riparto) return; this.riparto = true; const giro = this.giro; this.tentativi++;
+    try {
+      if (this.tentativi > 3) { this.guasto = true; const m = perche === 'fermo' ? 'L\'audio del telefono non parte.' : 'Il microfono non manda suono.'; this.show(m + ' Il telefono è collegato in Bluetooth all\'auto o alle cuffie? Scollegalo e riprova. Se no, chiudi le altre app che usano il microfono.'); avviso(m + ' Il telefono è collegato in Bluetooth all\'auto o alle cuffie? Scollegalo e riprova. Se no, chiudi le altre app che usano il microfono.'); logProblema('dal vivo non parte: ' + perche, Audio.ctx && Audio.ctx.state); return; }
+      this.show('L\'audio non parte, riprovo (' + this.tentativi + ' di 3)…');
+      let stream = this.stream;
+      if (perche === 'muto') { try { this.rec && this.rec.state !== 'inactive' && this.rec.stop(); } catch {} stream.getTracks().forEach(t => t.stop()); stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
+      if (!this.on || giro !== this.giro) { if (stream !== this.stream) stream.getTracks().forEach(t => t.stop()); return; }
+      try { this.src.disconnect(); } catch {}
+      if (stream === this.stream) { try { this.rec && this.rec.state !== 'inactive' && this.rec.stop(); } catch {} }
+      this.stream = stream; const { ctx, sr, src, anS, anL } = this.collega(stream);
+      Object.assign(this, { sr, src, anS, anL, fS: new Float32Array(anS.frequencyBinCount), fL: new Float32Array(anL.frequencyBinCount), prevS: null, flux: [], ring: [], levHist: [], cal: [], calUntil: ctx.currentTime + 1.2, tStart: ctx.currentTime, zeroDa: null, orol: null, log: [] });
+      this.registra();
+    } catch (e) { this.guasto = true; this.show('Il microfono non risponde: chiudi e riapri Corde.'); logProblema('dal vivo: ripartenza fallita', e && e.message); }
+    finally { this.riparto = false; }
+  },
   async start() {
     const st = Studio; if (!st.score || this.on) return;
     st.stopAll(); st.active(); avvisoOff();
@@ -691,11 +717,7 @@ const Live = {
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
     catch { avviso(inClaude() ? 'Qui dentro claude.ai il microfono è bloccato: apri Corde dal browser (catsassistant.github.io/corde).' : 'Microfono non disponibile: controlla il permesso del browser.'); logProblema('microfono negato (dal vivo)'); return; }
-    const ctx = Audio.get(), sr = ctx.sampleRate;
-    const src = ctx.createMediaStreamSource(stream);
-    const anS = ctx.createAnalyser(); anS.fftSize = 1024; anS.smoothingTimeConstant = 0;
-    const anL = ctx.createAnalyser(); anL.fftSize = 8192; anL.smoothingTimeConstant = 0;
-    src.connect(anS); src.connect(anL);
+    const { ctx, sr, src, anS, anL } = this.collega(stream);
     const tara = this.wantTara; this.wantTara = false;
     const played = tara ? { notes: [6, 5, 4, 3, 2, 1].map((c, i) => ({ midi: OPEN[c], string: c, fret: 0, startQ: i, measure: -1, inMeasureQ: i, durQ: 1 })) } : C.expand(st.score, $('ritornelli').checked, st.range());
     const groups = [];
@@ -709,8 +731,8 @@ const Live = {
       nuovo, sensName: tara || nuovo ? 'alta' : $('liveSens').value, sens: { ...(SENS[tara || nuovo ? 'alta' : $('liveSens').value] || SENS.media), lev: tara ? SENS.alta.lev : Tara.onsetLev(nuovo ? 'alta' : $('liveSens').value) }, cal: [], calUntil: ctx.currentTime + 1.2, nfS: null, nfL: null, nfLev: -100, levHist: [] });
     try { localStorage.setItem('corde-sens', $('liveSens').value); } catch {}
     // registro anche l'audio della prova, per la diagnosi (si scarica alla fine se serve)
-    this.log = []; this.tStart = ctx.currentTime; this.recChunks = []; this.diag = null;
-    try { this.rec = new MediaRecorder(stream); this.rec.ondataavailable = e => e.data.size && this.recChunks.push(e.data); this.rec.start(1000); } catch { this.rec = null; }
+    this.log = []; this.tStart = ctx.currentTime; this.diag = null; this.registra();
+    this.giro = (this.giro || 0) + 1; this.tentativi = 0; this.riparto = false; this.guasto = false; this.orol = null; this.zeroAvviso = false; this.fermoAvviso = false;
     $('livePanel').classList.remove('hide'); $('liveBtn').textContent = 'In ascolto…'; $('liveBtn').disabled = true;
     $('liveSkip').classList.toggle('hide', this.mode === 'tempo');
     $('livePanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -720,7 +742,7 @@ const Live = {
       for (let i = 0; i < 4; i++) C.click(out, 44100, i * spq, i === 0);
       this.countIn = out; this.spq = spq;
     }
-    this.show('Silenzio un attimo: misuro il rumore…');
+    this.show('Silenzio un attimo: ascolto la stanza…');
     this.zeroDa = null; this.tun = []; this.tunS = {}; this.tunMed = 0; this.ev = []; this.evConf = null; this.cand = null; this.miss = 0; this.taraC = Tara.get(); if (this.nuovo) this.segInit(); this.wakeOn();
     this.timer = setInterval(() => this.tick(), 10);
   },
@@ -926,8 +948,16 @@ const Live = {
   },
   tonNeed() { return { bassa: 15, media: 11, alta: 8 }[this.sensName] || 11; },
   tick() {
-    if (!this.on) return;
-    const ctx = Audio.ctx, now = ctx.currentTime;
+    if (!this.on || this.riparto || this.guasto) return;
+    const ctx = Audio.ctx, now = ctx.currentTime, vero = performance.now();
+    // l'orologio dell'audio deve camminare: se resta fermo lo sveglio, e se non basta riparto
+    if (!this.orol || this.orol.t !== now) { this.orol = { t: now, da: vero }; if (this.fermoAvviso) { this.fermoAvviso = false; avvisoOff(); } }
+    else if (vero - this.orol.da > 400) {
+      if (ctx.state !== 'running' && ctx.resume) ctx.resume().catch(() => {});
+      if (this.nfL == null) { if (vero - this.orol.da > 1200) this.riparti('fermo'); }
+      else if (vero - this.orol.da > 2000 && !this.fermoAvviso) { this.fermoAvviso = true; avviso('L\'audio del telefono si è fermato: premi Fine e ricomincia.'); logProblema('orologio audio fermo', ctx.state); }
+      return;
+    }
     this.anS.getFloatFrequencyData(this.fS);
     this.anL.getFloatFrequencyData(this.fL);
     const t0 = performance.now(); this.nt = (this.nt || 0) + 1;
@@ -941,6 +971,7 @@ const Live = {
     // silenzio "digitale" (zeri esatti): non è la stanza, è il telefono che ha tolto il microfono
     if (this.fS[3] === -Infinity && this.fS[40] === -Infinity && this.fS[100] === -Infinity) {
       if (this.zeroDa == null) this.zeroDa = now;
+      else if (this.nfL == null) { if (now - this.zeroDa > 1.2) this.riparti('muto'); }
       else if (now - this.zeroDa > 1 && !this.zeroAvviso) { this.zeroAvviso = true; avviso('Il telefono ha tolto il microfono a Corde (schermo spento o app in secondo piano). Tieni Corde aperta e lo schermo acceso, poi ricomincia.'); logProblema('microfono muto (zeri)', Math.round(now - this.tStart) + ' s'); this.log.push({ t: +(now - this.tStart).toFixed(2), via: 'microfono muto' }); }
       return;
     } else if (this.zeroDa != null) { this.zeroDa = null; this.zeroAvviso = false; avvisoOff(); this.wakeOn(); }
@@ -951,7 +982,7 @@ const Live = {
     // 1) i primi 1,2 s: misuro il rumore di fondo (niente note)
     if (this.nfL == null) {
       if (this.nt % 3 === 0) this.cal.push({ lev, L: big() });
-      if (now < this.calUntil) return;
+      if (now < this.calUntil || this.cal.length < 20) return; // servono abbastanza misure vere (all'inizio il microfono può tacere)
       const levs = this.cal.map(c => c.lev).sort((a, b) => a - b); this.nfLev = levs[Math.floor(levs.length / 2)];
       this.nfL = new Float32Array(dB.length);
       for (let i = 0; i < dB.length; i++) { const v = this.cal.map(c => c.L[i]).sort((a, b) => a - b); this.nfL[i] = v[Math.floor(v.length / 2)] * 1.5 + 1e-7; }
