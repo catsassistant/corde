@@ -686,10 +686,10 @@ const Tara = {
 };
 const Live = {
   on: false,
-  collega(stream) {
+  collega(stream, nuovo) {
     const ctx = Audio.nuovo(), sr = ctx.sampleRate, src = ctx.createMediaStreamSource(stream);
     const anS = ctx.createAnalyser(); anS.fftSize = 1024; anS.smoothingTimeConstant = 0;
-    const anL = ctx.createAnalyser(); anL.fftSize = 8192; anL.smoothingTimeConstant = 0;
+    const anL = ctx.createAnalyser(); anL.fftSize = nuovo ? CREATURA.geni.finestra : 8192; anL.smoothingTimeConstant = 0;
     src.connect(anS); src.connect(anL); return { ctx, sr, src, anS, anL };
   },
   registra() { this.recChunks = []; const ch = this.recChunks; try { this.rec = new MediaRecorder(this.stream); this.rec.ondataavailable = e => e.data.size && ch.push(e.data); this.rec.start(1000); } catch { this.rec = null; } },
@@ -704,7 +704,7 @@ const Live = {
       if (!this.on || giro !== this.giro) { if (stream !== this.stream) stream.getTracks().forEach(t => t.stop()); return; }
       try { this.src.disconnect(); } catch {}
       if (stream === this.stream) { try { this.rec && this.rec.state !== 'inactive' && this.rec.stop(); } catch {} }
-      this.stream = stream; const { ctx, sr, src, anS, anL } = this.collega(stream);
+      this.stream = stream; const { ctx, sr, src, anS, anL } = this.collega(stream, this.nuovo);
       Object.assign(this, { sr, src, anS, anL, fS: new Float32Array(anS.frequencyBinCount), fL: new Float32Array(anL.frequencyBinCount), prevS: null, flux: [], ring: [], levHist: [], cal: [], calUntil: ctx.currentTime + 1.2, tStart: ctx.currentTime, zeroDa: null, orol: null, log: [] });
       this.registra();
     } catch (e) { this.guasto = true; this.show('Il microfono non risponde: chiudi e riapri Corde.'); logProblema('dal vivo: ripartenza fallita', e && e.message); }
@@ -717,7 +717,7 @@ const Live = {
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
     catch { avviso(inClaude() ? 'Qui dentro claude.ai il microfono è bloccato: apri Corde dal browser (catsassistant.github.io/corde).' : 'Microfono non disponibile: controlla il permesso del browser.'); logProblema('microfono negato (dal vivo)'); return; }
-    const { ctx, sr, src, anS, anL } = this.collega(stream);
+    const { ctx, sr, src, anS, anL } = this.collega(stream, nuovo);
     const tara = this.wantTara; this.wantTara = false;
     const played = tara ? { notes: [6, 5, 4, 3, 2, 1].map((c, i) => ({ midi: OPEN[c], string: c, fret: 0, startQ: i, measure: -1, inMeasureQ: i, durQ: 1 })) } : C.expand(st.score, $('ritornelli').checked, st.range());
     const groups = [];
@@ -1205,9 +1205,9 @@ const Live = {
 };
 
 /* ---------------- Ascolto nuovo (prova): la creatura ----------------
-   Segue lo spartito tenendo vive tutte le ipotesi su dove sei; i suoi 31 geni sono stati scelti allenandola sulle registrazioni di Danilo (29/12/2026).
+   Segue lo spartito tenendo vive tutte le ipotesi su dove sei; allenata su chitarre vere (GuitarSet); scelta il 30/12/2026 perche' sulle registrazioni di Danilo non perde il filo.
    Vale solo in "Aspetta me" e solo se l'interruttore è acceso. L'ascolto classico resta identico. */
-const CREATURA = { nome: 'creatura 1', geni: {segui: 1, schiaccia: 0.6, spiega: 0.1, attesa: 0.11, tenuta: 0.12, fermo: 25, resta: 0.1, salto: 2.2, saltoMin: 90, cresce: 0, prima: 0.06, cala: 0.3, togli: 0.85, stonatura: 30, forza: 0, riposo: 0.12, volume: 0, rete: 99, falso: 2, peso: 8, meta: 0.25, misto: 0, pieno: 0.8, sbaglio: 2, ritmo: 1.2, pausa: 0.2, ripeti: 5, salta: 1.8, lontano: 14, margine: 0.5, margineSalto: 1.5, finestra: 8192} };
+const CREATURA = { nome: 'creatura 64', geni: {segui: 1, schiaccia: 0.6, spiega: 0.2, attesa: 0.11, tenuta: 0.02, fermo: 18, resta: 0.18, salto: 1.6, saltoMin: 35, cresce: 0, prima: 0.06, cala: 0.3, togli: 0.7, stonatura: 30, forza: -6, riposo: 0.07, volume: -4, rete: 99, falso: 2, peso: 8, meta: 0.5, misto: 0.3, pieno: 0.35, sbaglio: 3, ritmo: 0.7, pausa: 0.5, ripeti: 5, salta: 1.8, lontano: 14, margine: 0.5, margineSalto: 1.5, finestra: 4096} };
 {
   const PAR = CREATURA.geni;
   Live.dimentica = function (g) { this.results = this.results.filter(x => !g.notes.some(n => n.k === x.k && n.midi === x.midi && n.startQ === x.startQ)); };
