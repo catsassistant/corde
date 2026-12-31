@@ -717,7 +717,7 @@ const Live = {
   },
   async start() {
     const st = Studio; if (!st.score || this.on) return;
-    st.stopAll(); st.active(); avvisoOff();
+    Nota.chiudi(); st.stopAll(); st.active(); avvisoOff();
     const nuovo = $('liveNuovo').checked && !this.wantTara && $('liveMode').value === 'aspetta';
     if (nuovo) scegliCreatura($('liveCreatura').value);
     let stream;
@@ -760,7 +760,7 @@ const Live = {
     this.on = false; clearInterval(this.timer);
     try { this.wake && this.wake.release(); } catch {} this.wake = null;
     try { if (this.rec && this.rec.state !== 'inactive') { const chunks = this.recChunks, info = { quando: new Date().toISOString(), brano: Studio.item && Studio.item.titolo, modo: this.mode, ascolto: this.nuovo ? CREATURA.nome : 'classico', senzaCapo: this.giu || 0, sens: this.sensName, calcoloMs: +(this.calc || 0).toFixed(2), rumore: Math.round(this.nfLev), taratura: Tara.get(), pos: this.pos, note: this.groups.length, attacchi: this.log };
-      this.rec.onstop = () => { this.diag = { blob: new Blob(chunks, { type: this.rec.mimeType || 'audio/webm' }), info }; $('diagBtn').classList.remove('hide'); Prove.salva(this.diag); }; this.rec.stop(); } } catch {}
+      this.rec.onstop = () => { this.diag = { blob: new Blob(chunks, { type: this.rec.mimeType || 'audio/webm' }), info }; $('diagBtn').classList.remove('hide'); Prove.salva(this.diag); if (!silent && !Drill.on) Nota.offri(this.diag); }; this.rec.stop(); } } catch {}
     try { this.stream.getTracks().forEach(t => t.stop()); this.src.disconnect(); } catch {}
     $('liveBtn').textContent = 'Suona dal vivo'; $('liveBtn').disabled = false; $('livePanel').classList.add('hide');
     try { Studio.osmd && Studio.osmd.cursor.hide(); } catch {}
@@ -1710,12 +1710,24 @@ const Prove = {
     if (r.status === 422) return; // c'è già: l'avevo mandata prima
     if (!r.ok) throw new Error('GitHub ha risposto ' + r.status);
   },
-  async salva(d) {
-    if (!this.attivo() || !d || d.info.modo === 'tara' || !d.info.attacchi.length || d.blob.size < 20000) return;
+  valida(d) { return this.attivo() && d && d.info.modo !== 'tara' && d.info.attacchi.length > 0 && d.blob.size >= 20000; },
+  nome(d) { return d.info.quando.slice(0, 19).replace(/[:T]/g, '-'); },
+  est(b) { return b.type.includes('ogg') ? 'ogg' : b.type.includes('mp4') ? 'm4a' : 'webm'; },
+  // la nota vocale viaggia nella stessa coda, col nome della prova a cui si riferisce
+  async salvaNota(nome, blob) {
     try {
-      const t = d.info.quando.slice(0, 19).replace(/[:T]/g, '-'), ext = d.blob.type.includes('ogg') ? 'ogg' : d.blob.type.includes('mp4') ? 'm4a' : 'webm';
+      const audio = await this.b64(blob), coda = (await Store.get(this.CODA)) || { l: [] };
+      coda.l.push({ nome, nota: true, ext: this.est(blob), audio }); await Store.set(this.CODA, coda);
+    } catch (e) { this.dice('Nota non salvata: ' + (e.message || e), true); return; }
+    while (this.occupato) await new Promise(r => setTimeout(r, 500));
+    this.manda();
+  },
+  async salva(d) {
+    if (!this.valida(d)) return;
+    try {
+      const t = this.nome(d), ext = this.est(d.blob);
       const coda = (await Store.get(this.CODA)) || { l: [] };
-      coda.l.push({ nome: t, ext, audio: await this.b64(d.blob), info: d.info }); while (coda.l.length > this.MAX) coda.l.shift();
+      coda.l.push({ nome: t, ext, audio: await this.b64(d.blob), info: d.info }); while (coda.l.filter(x => !x.nota).length > this.MAX) coda.l.splice(coda.l.findIndex(x => !x.nota), 1);
       await Store.set(this.CODA, coda);
     } catch (e) { this.dice('Prova non salvata: ' + (e.message || e), true); return; }
     this.manda();
@@ -1725,16 +1737,17 @@ const Prove = {
     const cfg = Repo.get(); if (!cfg.nome || !cfg.token) { this.dice('Per salvare le prove servono repository e token (pagina Brani).'); return; }
     let coda = (await Store.get(this.CODA)) || { l: [] }; if (!coda.l.length) return;
     if (!navigator.onLine) { this.dice(`Sei offline: ${coda.l.length} prove in attesa.`); return; }
-    this.occupato = true; let n = 0;
+    this.occupato = true; let n = 0, note = 0;
     try {
       this.dice('Salvo la prova…'); await this.privato(cfg);
       while (coda.l.length) {
         const p = coda.l[0], base = 'prove/' + p.nome.slice(0, 7) + '/' + p.nome;
-        await this.metti(cfg, base + '.' + p.ext, p.audio, 'Prova ' + p.nome);
-        await this.metti(cfg, base + '.json', await this.b64(new Blob([JSON.stringify(p.info)])), 'Prova ' + p.nome + ' (dati)');
-        coda = (await Store.get(this.CODA)) || { l: [] }; coda.l = coda.l.filter(x => x.nome !== p.nome); await Store.set(this.CODA, coda); n++;
+        await this.metti(cfg, base + (p.nota ? '-nota.' : '.') + p.ext, p.audio, (p.nota ? 'Nota vocale ' : 'Prova ') + p.nome);
+        if (p.nota) note++; else await this.metti(cfg, base + '.json', await this.b64(new Blob([JSON.stringify(p.info)])), 'Prova ' + p.nome + ' (dati)');
+        coda = (await Store.get(this.CODA)) || { l: [] }; coda.l = coda.l.filter(x => x.nome !== p.nome || !!x.nota !== !!p.nota); await Store.set(this.CODA, coda); if (!p.nota) n++;
       }
-      this.dice(n === 1 ? 'Prova salvata nel tuo archivio privato.' : `${n} prove salvate nel tuo archivio privato.`, true);
+      const cosa = [n && (n === 1 ? 'Prova' : n + ' prove'), note && (note === 1 ? 'nota vocale' : note + ' note vocali')].filter(Boolean).join(' e ');
+      this.dice(`Nel tuo archivio privato: ${cosa.toLowerCase()}.`, true);
     } catch (e) { this.dice(`Prova in attesa: ${e.message || e}`, true); }
     this.occupato = false;
   },
@@ -1751,6 +1764,37 @@ const Prove = {
   }
 };
 
+/* ---------------- Nota vocale ----------------
+   Finita una prova, Danilo racconta com'è andata. Si salva solo l'audio, accanto alla prova, nello stesso archivio privato: la trascrizione la fa Claude dopo. */
+const Nota = {
+  MAX: 180, nome: null, rec: null, giro: 0,
+  offri(d) {
+    if (!Prove.valida(d) || Live.on || !navigator.mediaDevices || !window.MediaRecorder) return;
+    this.nome = Prove.nome(d); this.testo('Com\'è andata?', 'Raccontalo a voce: cosa è venuto bene, dove hai sbagliato, se hai finito il brano.', 'Racconta'); $('notaBox').classList.remove('hide');
+  },
+  testo(t, s, b) { $('notaTit').textContent = t; $('notaTxt').textContent = s; $('notaVai').textContent = b; $('notaNo').textContent = b === 'Salva' ? 'Annulla' : 'Non ora'; },
+  chiudi() { this.giro++; clearInterval(this.orol); const r = this.rec; this.rec = null; if (r) { r.butta = true; try { r.stop(); } catch {} } $('notaBox').classList.add('hide'); $('notaVai').disabled = false; },
+  async vai() {
+    if (this.rec) { this.rec.stop(); return; }
+    const giro = ++this.giro, nome = this.nome; let stream; $('notaVai').disabled = true;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+    catch { $('notaVai').disabled = false; this.testo('Microfono non disponibile', 'Controlla il permesso del microfono e riprova.', 'Riprova'); return; }
+    if (giro !== this.giro) { stream.getTracks().forEach(t => t.stop()); return; }
+    const pezzi = [], rec = this.rec = new MediaRecorder(stream, { audioBitsPerSecond: 32000 }), t0 = Date.now();
+    rec.ondataavailable = e => { if (e.data && e.data.size) pezzi.push(e.data); };
+    rec.onstop = () => {
+      stream.getTracks().forEach(t => t.stop()); if (rec.butta) return;
+      this.rec = null; const blob = new Blob(pezzi, { type: rec.mimeType || 'audio/webm' }); this.chiudi();
+      if (Date.now() - t0 < 1000) { toast('Troppo corta, non l\'ho salvata.'); return; }
+      Prove.salvaNota(nome, blob);
+    };
+    const ora = () => { const s = (Date.now() - t0) / 1000 | 0; this.testo(`Ti ascolto… ${s / 60 | 0}:${String(s % 60).padStart(2, '0')}`, 'Parla normalmente. Quando hai finito, tocca Salva.', 'Salva'); if (s >= this.MAX && rec.state !== 'inactive') rec.stop(); };
+    rec.start(1000); $('notaVai').disabled = false; ora(); this.orol = setInterval(ora, 500);
+  }
+};
+$('notaVai').onclick = () => Nota.vai();
+$('notaNo').onclick = () => Nota.chiudi();
+
 /* ---------------- Avvio ---------------- */
 function statusText() { return Store.mode === 'claude' ? 'Archivio: claude.ai' : 'Archivio: questo dispositivo'; }
 (async () => {
@@ -1766,5 +1810,5 @@ function statusText() { return Store.mode === 'claude' ? 'Archivio: claude.ai' :
   if ('serviceWorker' in navigator && !inClaude() && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
 addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') Studio.savePractice(); else if (Live.on) Live.wakeOn(); });
-window.__Live = Live; window.__Audio = Audio; window.__Lezione = Lezione; window.__Studio = Studio; window.__Prove = Prove;
+window.__Live = Live; window.__Audio = Audio; window.__Lezione = Lezione; window.__Studio = Studio; window.__Prove = Prove; window.__Nota = Nota;
 }
