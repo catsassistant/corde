@@ -691,7 +691,11 @@ const Live = {
     const ctx = Audio.nuovo(), sr = ctx.sampleRate, src = ctx.createMediaStreamSource(stream);
     const anS = ctx.createAnalyser(); anS.fftSize = 1024; anS.smoothingTimeConstant = 0;
     const anL = ctx.createAnalyser(); anL.fftSize = nuovo ? CREATURA.geni.finestra : 8192; anL.smoothingTimeConstant = 0;
-    src.connect(anS); src.connect(anL); return { ctx, sr, src, anS, anL };
+    src.connect(anS); src.connect(anL);
+    // la creatura 7 ascolta il suono grezzo (gli ultimi 0,7 s), non gli spettri del telefono
+    this.or7 = null; if (nuovo && CREATURA.orecchio) { const an = ctx.createAnalyser(); an.fftSize = 32768; src.connect(an); const t = Tara.get(), c = t ? Object.values(t.corde).map(x => x.cents).filter(x => x != null) : [];
+      this.or7 = { an, buf: new Float32Array(32768), o: new Orecchio7(sr, c.length ? Math.max(-45, Math.min(45, 5 * Math.round(med(c) / 5))) : 0) }; }
+    return { ctx, sr, src, anS, anL };
   },
   registra() { this.recChunks = []; const ch = this.recChunks; try { this.rec = new MediaRecorder(this.stream); this.rec.ondataavailable = e => e.data.size && ch.push(e.data); this.rec.start(1000); } catch { this.rec = null; } },
   /* l'audio non parte (orologio fermo o microfono muto) mentre misuro la stanza: rifaccio tutto da capo, al massimo 3 volte */
@@ -715,6 +719,7 @@ const Live = {
     const st = Studio; if (!st.score || this.on) return;
     st.stopAll(); st.active(); avvisoOff();
     const nuovo = $('liveNuovo').checked && !this.wantTara && $('liveMode').value === 'aspetta';
+    if (nuovo) scegliCreatura($('liveCreatura').value);
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
     catch { avviso(inClaude() ? 'Qui dentro claude.ai il microfono è bloccato: apri Corde dal browser (catsassistant.github.io/corde).' : 'Microfono non disponibile: controlla il permesso del browser.'); logProblema('microfono negato (dal vivo)'); return; }
@@ -996,6 +1001,11 @@ const Live = {
       else this.show();
       return;
     }
+    if (this.or7) { // creatura 7: orecchio suo, poi la solita testa che segue lo spartito
+      const z = this.or7; z.an.getFloatTimeDomainData(z.buf);
+      for (const e of z.o.senti(z.buf, Math.round(now * this.sr))) { const l = { t: +(e.t - this.tStart).toFixed(2), pos: this.pos, top: e.top, p: +e.p.toFixed(2) }; this.log.push(l); this.segPasso(e.t, e, { cents: null }, l); if (!this.on) return; }
+      this.calc = (this.calc || 0) * 0.98 + (performance.now() - t0) * 0.02; return;
+    }
     // 2) il rumore si aggiorna piano, solo quando è davvero silenzio
     if (lev < this.nfLev + 4 && now - this.lastOn > 1 && this.nt % 5 === 0) {
       this.nfLev = this.nfLev * 0.975 + lev * 0.025; const b = big();
@@ -1211,7 +1221,13 @@ const Live = {
 /* ---------------- Ascolto nuovo (prova): la creatura ----------------
    Segue lo spartito tenendo vive tutte le ipotesi su dove sei; allenata su chitarre vere (GuitarSet); scelta il 30/12/2026 perche' sulle registrazioni di Danilo non perde il filo.
    Vale solo in "Aspetta me" e solo se l'interruttore è acceso. L'ascolto classico resta identico. */
-const CREATURA = { nome: 'creatura 6 (tempo)', geni: {segui: 1, schiaccia: 0.6, spiega: 0.2, attesa: 0.11, tenuta: 0.02, fermo: 18, resta: 0.18, salto: 1.6, saltoMin: 35, cresce: 0, prima: 0.06, cala: 0.3, togli: 0.7, stonatura: 30, forza: -6, riposo: 0.07, volume: -4, rete: 99, falso: 6, peso: 6, meta: 0.4, misto: 0.3, pieno: 0.2, sbaglio: 6, ritmo: 2, pausa: 0.5, ripeti: 3, salta: 0, lontano: 20, margine: 0, margineSalto: 0, finestra: 4096, fila: 4, vicino: 4, tetto: 20, distanza: 2} };
+const CREATURE = {
+  6: { nome: 'creatura 6 (tempo)', geni: {segui: 1, schiaccia: 0.6, spiega: 0.2, attesa: 0.11, tenuta: 0.02, fermo: 18, resta: 0.18, salto: 1.6, saltoMin: 35, cresce: 0, prima: 0.06, cala: 0.3, togli: 0.7, stonatura: 30, forza: -6, riposo: 0.07, volume: -4, rete: 99, falso: 6, peso: 6, meta: 0.4, misto: 0.3, pieno: 0.2, sbaglio: 6, ritmo: 2, pausa: 0.5, ripeti: 3, salta: 0, lontano: 20, margine: 0, margineSalto: 0, finestra: 4096, fila: 4, vicino: 4, tetto: 20, distanza: 2} },
+  // la 7 ha un orecchio-modello suo (orecchio7.js); qui ci sono i geni della testa, riallenata su quell'orecchio (31/12/2026)
+  7: { nome: 'creatura 7 (orecchio nuovo)', orecchio: true, geni: {segui: 1, schiaccia: 0.6, spiega: 0.2, attesa: 0.11, tenuta: 0.02, fermo: 18, resta: 0.18, salto: 1.6, saltoMin: 35, cresce: 0, prima: 0.06, cala: 0.3, togli: 0.7, stonatura: 30, forza: -6, riposo: 0.07, volume: -4, rete: 99, falso: 6, peso: 6, meta: 0.5, misto: 0.6, pieno: 0.8, sbaglio: 6, ritmo: 2, pausa: 1, ripeti: 3, salta: 1.8, lontano: 14, margine: 0.5, margineSalto: 0, finestra: 4096, fila: 4, vicino: 4, tetto: 5, distanza: 2} }
+};
+const CREATURA = { nome: CREATURE[6].nome, geni: { ...CREATURE[6].geni } };
+function scegliCreatura(n) { const c = CREATURE[n === '7' && window.Orecchio7 ? 7 : 6]; CREATURA.nome = c.nome; CREATURA.orecchio = !!c.orecchio; Object.assign(CREATURA.geni, c.geni); }
 {
   const PAR = CREATURA.geni;
   Live.dimentica = function (g) { this.results = this.results.filter(x => !g.notes.some(n => n.k === x.k && n.midi === x.midi && n.startQ === x.startQ)); };
@@ -1368,6 +1384,8 @@ $('taraBtn').onclick = () => { Live.wantTara = true; Live.start(); };
 $('liveBtn').onclick = () => Live.start();
 try { $('liveSenzaCapo').checked = localStorage.getItem('corde-senzacapo') === '1'; } catch {}
 $('liveSenzaCapo').onchange = () => { try { localStorage.setItem('corde-senzacapo', $('liveSenzaCapo').checked ? '1' : '0'); } catch {} };
+try { $('liveCreatura').value = localStorage.getItem('corde-creatura') === '7' ? '7' : '6'; } catch {}
+$('liveCreatura').onchange = () => { try { localStorage.setItem('corde-creatura', $('liveCreatura').value); } catch {} };
 try { $('liveNuovo').checked = localStorage.getItem('corde-nuovo') === '1'; } catch {}
 $('liveNuovo').onchange = () => { try { localStorage.setItem('corde-nuovo', $('liveNuovo').checked ? '1' : '0'); } catch {} };
 $('liveStop').onclick = () => { Drill.stopAll(); Live.stop(); };
