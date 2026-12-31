@@ -1211,7 +1211,7 @@ const Live = {
 /* ---------------- Ascolto nuovo (prova): la creatura ----------------
    Segue lo spartito tenendo vive tutte le ipotesi su dove sei; allenata su chitarre vere (GuitarSet); scelta il 30/12/2026 perche' sulle registrazioni di Danilo non perde il filo.
    Vale solo in "Aspetta me" e solo se l'interruttore è acceso. L'ascolto classico resta identico. */
-const CREATURA = { nome: 'creatura 64', geni: {segui: 1, schiaccia: 0.6, spiega: 0.2, attesa: 0.11, tenuta: 0.02, fermo: 18, resta: 0.18, salto: 1.6, saltoMin: 35, cresce: 0, prima: 0.06, cala: 0.3, togli: 0.7, stonatura: 30, forza: -6, riposo: 0.07, volume: -4, rete: 99, falso: 2, peso: 8, meta: 0.5, misto: 0.3, pieno: 0.35, sbaglio: 3, ritmo: 0.7, pausa: 0.5, ripeti: 5, salta: 1.8, lontano: 14, margine: 0.5, margineSalto: 1.5, finestra: 4096} };
+const CREATURA = { nome: 'creatura 6 (tempo)', geni: {segui: 1, schiaccia: 0.6, spiega: 0.2, attesa: 0.11, tenuta: 0.02, fermo: 18, resta: 0.18, salto: 1.6, saltoMin: 35, cresce: 0, prima: 0.06, cala: 0.3, togli: 0.7, stonatura: 30, forza: -6, riposo: 0.07, volume: -4, rete: 99, falso: 6, peso: 6, meta: 0.4, misto: 0.3, pieno: 0.2, sbaglio: 6, ritmo: 2, pausa: 0.5, ripeti: 3, salta: 0, lontano: 20, margine: 0, margineSalto: 0, finestra: 4096, fila: 4, vicino: 4, tetto: 20, distanza: 2} };
 {
   const PAR = CREATURA.geni;
   Live.dimentica = function (g) { this.results = this.results.filter(x => !g.notes.some(n => n.k === x.k && n.midi === x.midi && n.startQ === x.startQ)); };
@@ -1255,7 +1255,7 @@ const CREATURA = { nome: 'creatura 64', geni: {segui: 1, schiaccia: 0.6, spiega:
     for (let i = 1; i <= n; i++) {
       const g = G[i - 1]; let m = 0, q = 0; for (const x of g.notes) { const v = e.q[x.midi] || 0; q += v; m += Math.min(1, v / e.mx / PAR.pieno); } m /= g.notes.length;
       const s = PAR.misto * m + (1 - PAR.misto) * q / e.tot; let ob = PAR.peso * (s - PAR.meta), ok = s >= PAR.meta; if (ob < -PAR.sbaglio) ob = -PAR.sbaglio;
-      const prova = (j, costo) => { if (A[j] <= LOG0 / 2) return; let v = A[j] + ob - costo; if (j > 0 && i > j && S.T[j] > 0 && PAR.ritmo > 0) { const at = (g.q - G[j - 1].q) * S.spq, r = Math.log2(Math.max(0.03, t - S.T[j]) / Math.max(0.03, at)); v -= PAR.ritmo * Math.min(2.5, r * r * (r > 0 ? PAR.pausa : 1)); } if (v > N[i]) { N[i] = v; T[i] = t; B[i] = j; buona[i] = ok ? 1 : 0; } };
+      const prova = (j, costo) => { if (A[j] <= LOG0 / 2) return; let v = A[j] + ob - costo; if (j > 0 && i > j && S.T[j] > 0 && PAR.ritmo > 0) { const at = (g.q - G[j - 1].q) * S.spq, r = Math.log2(Math.max(0.03, t - S.T[j]) / Math.max(0.03, at)); v -= PAR.ritmo * Math.min(PAR.tetto || 2.5, r * r * (r > 0 ? PAR.pausa : 1)); } if (PAR.distanza > 0 && i - j !== 1 && i !== j) v -= PAR.distanza * Math.abs(g.q - (j > 0 ? G[j - 1].q : 0)) / 4; if (v > N[i]) { N[i] = v; T[i] = t; B[i] = j; buona[i] = ok ? 1 : 0; } };
       prova(i - 1, 0); prova(i, PAR.ripeti); for (let d = 2; d <= 4 && i - d >= 0; d++) prova(i - d, PAR.salta * (d - 1)); if (Math.abs(i - bestJ) > 1) prova(bestJ, PAR.lontano);
     }
     let b = 0; for (let i = 1; i <= n; i++) if (N[i] > N[b]) b = i;
@@ -1264,6 +1264,8 @@ const CREATURA = { nome: 'creatura 64', geni: {segui: 1, schiaccia: 0.6, spiega:
     l.stato = b - 1; l.margine = +(mx - sec).toFixed(1);
     if (B[b] < 0 || !buona[b]) { if (this.groups[this.pos] && !buona[b]) this.flash(this.groups[this.pos]); return; }
     const salto = b - 1 - this.pos; if (mx - sec < (salto === 0 ? PAR.margine : PAR.margineSalto)) return;
+    // si sposta lontano solo dopo PAR.fila note giuste di seguito
+    if (PAR.fila > 0 && Math.abs(salto) > PAR.vicino) { let i2 = b, f = 0; for (let h = S.storia.length - 1; h >= 0 && i2 > 0; h--) { const w = S.storia[h], j = w.B[i2]; if (j < 0) continue; if (w.buona[i2]) f++; if (i2 - j !== 1) break; i2 = j; } if (f < PAR.fila) { l.no = 'aspetto: forse sei al ' + b; return; } }
     this.impara(e.top, p.cents);
     // ripercorro la strada migliore: le note combaciate diventano giuste, quelle scavalcate mancano
     const cam = new Set(); let i = b, ult = null; for (let h = S.storia.length - 1; h >= 0 && i > 0; h--) { const w = S.storia[h], j = w.B[i]; if (j < 0) continue; if (w.buona[i]) { cam.add(i); if (ult && ult.i > i && ult.i - i <= 2) { const dq = G[ult.i - 1].q - G[i - 1].q, dt = ult.t - w.t; if (h >= S.storia.length - 3 && dq > 0 && dt > 0) { S.dt.push(dt / dq); if (S.dt.length > 7) S.dt.shift(); } } ult = { i, t: w.t }; } if (j >= i) { if (j > i) break; continue; } i = j; }
