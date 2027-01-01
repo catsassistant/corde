@@ -645,7 +645,24 @@ function xmlFromSeq(title, seq, opts) {
   const measures = []; let cur = [], q = 0, lim = pick || mq;
   for (const ev of seq) { cur.push(ev); q += ev.dur; if (q >= lim - 1e-4) { measures.push({ evs: cur, len: lim }); cur = []; q = 0; lim = mq; } }
   if (cur.length) measures.push({ evs: cur, len: q });
-  const noteXml = (ev, staff) => ev.notes.map((n, i) => `<note>${i ? '<chord/>' : ''}${pitch(n.midi)}<duration>${Math.round(ev.dur * div)}</duration><voice>${staff === 1 ? 1 : 5}</voice>${ty(ev.dur)}${staff === 1 ? '<stem>up</stem>' : ''}<staff>${staff}</staff><notations><technical>${staff === 1 && n.fing ? `<fingering>${n.fing}</fingering>` : ''}${staff === 1 && n.pluck ? `<pluck>${n.pluck}</pluck>` : ''}<string>${n.s}</string><fret>${n.f}</fret></technical></notations></note>`).join('');
+  // travature per gruppo di tempo (un quarto; tre crome nei tempi composti) (solo sul pentagramma) e gruppi di terzine/sestine
+  const travi = d => [[1 / 8, 3], [1 / 6, 2], [0.25, 2], [0.375, 2], [1 / 3, 1], [0.5, 1], [0.75, 1]].reduce((a, [x, n]) => Math.abs(x - d) < 1e-6 ? n : a, 0);
+  const irr = d => Math.abs(d - 1 / 3) < 1e-6 ? 3 : Math.abs(d - 1 / 6) < 1e-6 ? 6 : 0;
+  const gq = bt === 8 && beats % 3 === 0 ? 1.5 : 1;
+  const lega = (evs, da) => { // da = posizione della prima nota nella battuta (levare)
+    const out = evs.map(() => ({ beam: '', tup: '' })), gruppi = []; let q = da, g = null, k0 = null;
+    evs.forEach((ev, i) => { const k = Math.floor(q / gq + 1e-4); if (travi(ev.dur) && ev.notes.length) { if (g && k === k0) g.push(i); else { g = [i]; k0 = k; gruppi.push(g); } } else g = null; q += ev.dur; });
+    for (const gr of gruppi) {
+      if (gr.length > 1) for (let l = 1; l <= 3; l++) gr.forEach((i, j) => {
+        if (travi(evs[i].dur) < l) return;
+        const pr = j > 0 && travi(evs[gr[j - 1]].dur) >= l, po = j < gr.length - 1 && travi(evs[gr[j + 1]].dur) >= l;
+        out[i].beam += `<beam number="${l}">${pr && po ? 'continue' : pr ? 'end' : po ? 'begin' : j ? 'backward hook' : 'forward hook'}</beam>`;
+      });
+      for (let j = 0; j < gr.length;) { const n = irr(evs[gr[j]].dur); if (n && j + n <= gr.length && gr.slice(j, j + n).every(i => irr(evs[i].dur) === n)) { out[gr[j]].tup = '<tuplet type="start" bracket="no" show-number="actual"/>'; out[gr[j + n - 1]].tup = '<tuplet type="stop"/>'; j += n; } else j++; }
+    }
+    return out;
+  };
+  const noteXml = (ev, staff, lg) => ev.notes.map((n, i) => `<note>${i ? '<chord/>' : ''}${pitch(n.midi)}<duration>${Math.round(ev.dur * div)}</duration><voice>${staff === 1 ? 1 : 5}</voice>${ty(ev.dur)}${staff === 1 ? '<stem>up</stem>' : ''}<staff>${staff}</staff>${lg && !i ? lg.beam : ''}<notations>${lg && !i ? lg.tup : ''}<technical>${staff === 1 && n.fing ? `<fingering>${n.fing}</fingering>` : ''}${staff === 1 && n.pluck ? `<pluck>${n.pluck}</pluck>` : ''}<string>${n.s}</string><fret>${n.f}</fret></technical></notations></note>`).join('');
   let body = '';
   measures.forEach((m, i) => {
     body += `<measure number="${pick ? i : i + 1}"${pick && i === 0 ? ' implicit="yes"' : ''}>`;
@@ -658,9 +675,10 @@ function xmlFromSeq(title, seq, opts) {
         + `<staff-details number="2"><staff-lines>6</staff-lines>${[40, 45, 50, 55, 59, 64].map((t, k) => `<staff-tuning line="${k + 1}"><tuning-step>${steps[t % 12]}</tuning-step><tuning-octave>${Math.floor(t / 12) - 1}</tuning-octave></staff-tuning>`).join('')}</staff-details></attributes>`;
       body += `<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${opts.tempo || 60}</per-minute></metronome></direction-type><sound tempo="${opts.tempo || 60}"/></direction>`;
     }
-    body += m.evs.map(ev => noteXml(ev, 1)).join('');
+    const lg = lega(m.evs, pick && i === 0 ? mq - pick : 0);
+    body += m.evs.map((ev, k) => noteXml(ev, 1, lg[k])).join('');
     body += `<backup><duration>${Math.round(m.evs.reduce((a, e) => a + e.dur, 0) * div)}</duration></backup>`;
-    body += m.evs.map(ev => noteXml(ev, 2)).join('');
+    body += m.evs.map((ev, k) => noteXml(ev, 2, { beam: '', tup: lg[k].tup })).join(''); // i gruppi irregolari servono anche qui: senza, la tablatura si disallinea
     if ((opts.repeats || []).some(r => r[1] === i)) body += '<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward"/></barline>';
     else if (i === measures.length - 1) body += '<barline location="right"><bar-style>light-heavy</bar-style></barline>';
     body += '</measure>';
@@ -919,6 +937,7 @@ function addTab(xml, notes, DOMParserImpl) {
         for (const k of ['chord', 'pitch', 'rest', 'duration']) { const x = kid(el, k); if (x) c.append(x.cloneNode(true)); }
         const voice = mk('voice', String((+txt(el, 'voice', '1') || 1) + 4)); c.append(voice);
         const ty = kid(el, 'type'); if (ty) c.append(ty.cloneNode(true)); for (const d of kids(el, 'dot')) c.append(d.cloneNode(true));
+        { const tm = kid(el, 'time-modification'); if (tm) c.append(tm.cloneNode(true)); } // terzine e sestine: senza, la tablatura si disallinea
         const pitch = kid(el, 'pitch');
         if (kid(el, 'rest') || !pitch) { const r = kid(c, 'rest'); if (r) c.setAttribute('print-object', 'no'); c.append(mk('staff', '2')); copie.push(c); continue; }
         const midiW = 12 * ((+txt(pitch, 'octave', 4)) + 1) + STEP[txt(pitch, 'step', 'C')] + (+txt(pitch, 'alter', 0) || 0);
@@ -940,7 +959,35 @@ function addTab(xml, notes, DOMParserImpl) {
     for (const c of copie) m.insertBefore(c, barlines[0] || null);
     if (barlines[0]) m.insertBefore(bk, copie[0]);
   });
+  gruppiIrregolari(doc);
   return new XMLSerializer().serializeToString(doc);
+}
+/* terzine e sestine: dove c'è time-modification ma manca <tuplet> (sempre nel TAB, a volte nell'originale) il gruppo si ricava dalle durate.
+   Senza, chi disegna conta la battuta troppo lunga e le ultime note si ammassano. */
+function gruppiIrregolari(doc) {
+  const mk = t => doc.createElement(t), TY = { whole: 4, half: 2, quarter: 1, eighth: .5, '16th': .25, '32nd': .125, '64th': .0625 };
+  for (const part of kids(doc.documentElement, 'part')) {
+    let div = 1;
+    for (const m of kids(part, 'measure')) {
+      const voci = new Map();
+      for (const el of elems(m)) {
+        if (el.localName === 'attributes') { const d = +txt(el, 'divisions', 0); if (d) div = d; continue; }
+        if (el.localName !== 'note' || kid(el, 'grace') || kid(el, 'chord')) continue;
+        const k = txt(el, 'voice', '1') + '|' + txt(el, 'staff', '1'); if (!voci.has(k)) voci.set(k, []); voci.get(k).push(el);
+      }
+      for (const l of voci.values()) {
+        if (l.some(n => { const no = kid(n, 'notations'); return no && kid(no, 'tuplet'); })) continue;
+        let g = [], q = 0, mn = 9;
+        for (const n of l) {
+          const tm = kid(n, 'time-modification'); if (!tm) { g = []; q = 0; mn = 9; continue; }
+          g.push(n); q += +txt(n, 'duration', 0) / div; mn = Math.min(mn, TY[txt(n, 'type', 'eighth')] || .5);
+          if (q < +txt(tm, 'normal-notes', 2) * mn - .02 || Math.abs(q * 8 - Math.round(q * 8)) > .05) continue;
+          if (g.length > 1) [[g[0], 'start'], [g[g.length - 1], 'stop']].forEach(([x, tipo]) => { let no = kid(x, 'notations'); if (!no) { no = mk('notations'); x.append(no); } const t = mk('tuplet'); t.setAttribute('type', tipo); if (tipo === 'start') t.setAttribute('bracket', 'no'); no.insertBefore(t, no.firstChild); });
+          g = []; q = 0; mn = 9;
+        }
+      }
+    }
+  }
 }
 
 

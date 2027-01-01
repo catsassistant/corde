@@ -105,7 +105,17 @@ details.grp .lista{margin-top:4px}details.grp .item{box-shadow:none}
 .seg .chip{min-height:46px;padding:0 6px;font-size:15px}
 label.row{flex-wrap:nowrap;align-items:flex-start}label.row input[type=checkbox]{flex:none;margin:2px 0 0}
 .azioni{padding:8px 0;margin:4px 0}
-.azioni #liveBtn{flex:1 1 200px;min-height:54px;font-size:18px}
+#inizioLeggio{display:block;scroll-margin-top:62px}
+body.leggio{padding-bottom:calc(var(--barra,140px) + 16px)}body.leggio #tabs,body.leggio #back{display:none}
+html:has(body.leggio){scroll-padding:210px 0 150px}
+#livePanel:not(.hide){display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;row-gap:2px;align-items:center;padding:8px 10px}
+#livePanel .meter{grid-column:1/-1;margin:0!important;height:6px}#livePanel .testa{grid-column:1/-1;grid-row:2;display:flex;align-items:baseline;justify-content:space-between;gap:10px}#liveNext{font-size:16px;line-height:1.25}#liveCount{white-space:nowrap}#livePanel .testa,#liveNext,#livePos{min-width:0}#livePos{overflow:hidden}
+#livePos{grid-column:1;grid-row:3;margin:0;gap:12px;align-items:center}#livePos svg{height:70px;width:auto}#livePos .pcur,#livePos .pnext{display:flex;flex-direction:row;align-items:center;gap:6px;font-size:14px}#livePos:empty{display:none}#liveSkip{grid-column:2;grid-row:3;padding:0 10px;font-size:14px}#liveDbg,#drillInfo{grid-column:1/-1}body.leggio #liveDbg{display:none}
+#barra{position:fixed;left:0;right:0;bottom:0;z-index:7;background:var(--paper);padding:8px max(10px,calc((100vw - 760px)/2)) calc(8px + env(safe-area-inset-bottom));box-shadow:0 -2px 12px rgba(20,60,100,.12);display:grid;gap:8px}#barra.hide{display:none}
+.bcomandi{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px}.bcomandi .btn{min-height:54px}.bcomandi .btn:disabled{opacity:.4}#liveBtn{font-size:19px}
+.bscelte{display:flex;gap:8px}.bscelte select{flex:1 1 0;min-width:0;min-height:44px;font-size:14px;padding:0 4px}#catRegola{flex-grow:1.35}.bscelte .chip{min-height:44px;white-space:nowrap}
+#barEsito{display:flex;align-items:center;justify-content:space-between;gap:10px}#barEsito.hide{display:none}#barVoto{font-size:24px;line-height:1.15;color:var(--head)}#barVoto.si{color:var(--verdeT)}#barPoi{color:var(--mute);font-size:15px}
+.ttl a{color:inherit;text-decoration:none;display:inline-block;padding:8px 0}
 .gi{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:10px 0}
 @media(min-width:640px){.gi{grid-template-columns:repeat(10,minmax(0,1fr))}}
 .gi button{min-height:54px;border-radius:14px;font-weight:700;background:var(--paper);color:var(--ink);border:1px solid var(--line2)}
@@ -145,6 +155,8 @@ td,th{text-align:left;padding:8px;border-bottom:1px solid var(--line);font-size:
 dialog{border:0;border-radius:16px;padding:20px;background:var(--paper);color:var(--ink);max-width:min(520px,92vw)}
 dialog::backdrop{background:#1c2f4466}
 body:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
+body.leggio #notaBox{bottom:calc(var(--barra,140px) + 10px)}body.leggio .toast{bottom:calc(var(--barra,140px) + 10px)}
+body.leggio:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
 #notaBox{position:fixed;left:12px;right:12px;bottom:calc(84px + env(safe-area-inset-bottom));max-width:480px;margin:auto;z-index:8;box-shadow:0 10px 34px rgba(20,50,80,.25)}
 .toast{position:fixed;left:50%;bottom:calc(86px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 18px;border-radius:12px;z-index:9;max-width:90vw}
 .avviso{margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--rosaB);color:var(--rosaT);border:1px solid #e9b4a8;font-size:15px}
@@ -293,23 +305,22 @@ body:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
       <div class="row hide" id="lezFine"><b>Lezione superata!</b><a class="btn brass" id="lezProssima" href="#">Prossima lezione →</a></div>
     </div>
     <div class="row azioni" id="azioni">
-      <button class="btn main" id="liveBtn">Suona, ti ascolto</button>
-      <select id="liveMode" aria-label="Come ti ascolto"><option value="aspetta">Aspetta me</option><option value="tempo">A tempo</option></select>
-      <button class="btn" id="play" aria-label="Ascolta il brano">▶ Ascolta</button><button class="btn" id="stop" aria-label="Ferma">■</button>
+      <button class="btn" id="play" aria-label="Ascolta il brano">▶ Ascolta</button><button class="btn" id="stop" aria-label="Ferma l'ascolto">■</button>
     </div>
+    <span id="inizioLeggio"></span>
     <div class="live hide" id="soloPanel">
             <div class="row" style="justify-content:space-between;align-items:baseline"><b id="soloBar" style="font-size:20px">–</b><span class="small mute" id="soloInfo"></span></div>
             <div class="posbox" id="soloPos"></div>
             <div class="row" id="soloVoto"><button class="btn brass" id="soloOk">Fatto, pulita</button><button class="btn" id="soloRifare">Da rifare</button><button class="btn" id="soloFine">Chiudi</button></div>
           </div>
     <div class="live hide" id="livePanel">
-            <div class="row" style="justify-content:space-between;align-items:baseline"><b id="liveNext" style="font-size:22px">–</b><span class="small mute" id="liveCount"></span></div>
-            <div class="meter" style="margin:6px 0;position:relative"><i id="liveLvl"></i></div>
-            <div class="posbox" id="livePos"></div>
-            <div class="small mute" id="liveDbg" style="min-height:1.3em"></div>
-            <div class="small" id="drillInfo" style="font-weight:600"></div>
-            <div class="row"><button class="btn" id="liveSkip">Salta nota</button><button class="btn" id="liveStop">Fine</button></div>
-          </div>
+      <div class="meter"><i id="liveLvl"></i></div>
+      <div class="posbox" id="livePos"></div>
+      <div class="testa"><b id="liveNext">–</b><span class="small mute" id="liveCount"></span></div>
+      <button class="btn" id="liveSkip" type="button">Salta</button>
+      <div class="small mute" id="liveDbg"></div>
+      <div class="small" id="drillInfo" style="font-weight:600"></div>
+    </div>
     <div class="legend" id="legend"><span><i style="background:var(--ok)"></i>giusta</span><span><i style="background:var(--weak)"></i>debole</span><span><i style="background:var(--bad)"></i>sbagliata o mancante</span><span><i style="background:var(--late)"></i>fuori tempo</span></div>
     <div class="scorebox" id="score"><div class="msg">Caricamento dello spartito…</div></div>
     <div id="risultati" class="hide">
@@ -369,6 +380,11 @@ body:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
   </section>
 </main>
 
+<div id="barra" class="hide" role="group" aria-label="Suona questo pezzo">
+  <div id="barEsito" class="hide"><div id="barTesto" role="status"><b id="barVoto"></b> <span id="barPoi"></span></div><button class="btn" id="barDett" type="button">Dettagli</button></div>
+  <div class="bcomandi"><button class="btn" id="barPrec" type="button" aria-label="Precedente">‹ Prec.</button><button class="btn main" id="liveBtn" type="button">Suona</button><button class="btn" id="barPross" type="button" aria-label="Prossimo">Pross. ›</button></div>
+  <div class="bscelte"><select id="liveMode" aria-label="Come ti ascolto"><option value="aspetta">Aspetta me</option><option value="tempo">A tempo</option></select><button class="chip" id="catOn" type="button" aria-pressed="false">A catena</button><select id="catRegola" class="hide" aria-label="Quando passare al prossimo"><option value="pulito">Avanti se pulito</option><option value="avanti">Sempre avanti</option><option value="ripeti">Ripeti</option></select></div>
+</div>
 <nav id="tabs" aria-label="Sezioni"><a href="#oggi">Suona</a><a href="#brani">Brani</a><a href="#esercizi">Esercizi</a></nav>
 <dialog id="dlg">
   <form id="dlgForm" method="dialog">
@@ -390,7 +406,7 @@ body:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
   </form>
 </dialog>
 
-<script src="core.js?v=20270101c"></script>
+<script src="core.js?v=20270101e"></script>
 <script src="https://cdn.jsdelivr.net/npm/opensheetmusicdisplay@2.3.1/build/opensheetmusicdisplay.min.js"></script>
 <div id="notaBox" class="card hide" role="region" aria-label="Nota vocale sulla prova">
   <h3 id="notaTit" aria-live="polite">Com'è andata?</h3>
@@ -398,7 +414,7 @@ body:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
   <div class="row"><button class="btn brass" id="notaVai">Racconta</button><button class="btn" id="notaNo">Non ora</button></div>
 </div>
 <script src="orecchio7.js?v=1"></script>
-<script src="app.js?v=20270101c"></script>
+<script src="app.js?v=20270101e"></script>
 <script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
 </body>
 </html>

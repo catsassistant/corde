@@ -127,7 +127,9 @@ function route() {
   const tab = v === 'studio' ? (/^brano-(es|gi)-/.test(h) ? 'esercizi' : Studio.da || 'brani') : v;
   document.querySelectorAll('#tabs a').forEach(a => { if (a.getAttribute('href') === '#' + tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   if (v === 'diario') $('progBtn').setAttribute('aria-current', 'page'); else $('progBtn').removeAttribute('aria-current');
-  $('vTitolo').textContent = TITOLI[v];
+  document.body.classList.toggle('leggio', v === 'studio'); $('barra').classList.toggle('hide', v !== 'studio');
+  if (v === 'studio') { const d = /^brano-(es|gi)-/.test(h) ? 'esercizi' : Studio.da === 'oggi' ? 'oggi' : 'brani'; $('vTitolo').innerHTML = `<a href="#${d}">‹ ${TITOLI[d]}</a>`; if (Catena.attiva && h.slice(6) !== Catena.atteso) Catena.ferma(); }
+  else { $('vTitolo').textContent = TITOLI[v]; Catena.ferma(); }
   if (v !== 'studio') { Studio.leave(); Studio.da = v === 'oggi' ? 'oggi' : v === 'esercizi' ? 'esercizi' : 'brani'; }
   if (!S.loaded) return;
   const p = hashParams(h);
@@ -282,15 +284,17 @@ async function renderBrani() {
   const L = cat.filter(x => (C_.st === 'tutti' || x.stato === C_.st) && (!C_.gen || x.genere === C_.gen) && (!C_.lv || x.livello === C_.lv) && (!q || Suona.parole(x.titolo + ' ' + x.autore).join(' ').includes(q)));
   L.sort((a, b) => b.ultima.localeCompare(a.ultima) || (a.livello || 9) - (b.livello || 9) || a.titolo.localeCompare(b.titolo, 'it'));
   $('bCount').textContent = `${L.length} di ${cat.length}`;
-  const box = $('bList'), piu = $('bPiu'); piu.innerHTML = '';
+  const box = $('bList'), piu = $('bPiu'); piu.innerHTML = ''; C_.ordine = L.map(x => x.id);
   if (!L.length) box.innerHTML = `<div class="card"><h3>Niente qui</h3><p class="small mute">${cat.length ? 'Prova a togliere un filtro o a cercare un\'altra parola.' : 'Carica il primo spartito qui sotto.'}</p></div>`;
   else if (L.length > 40 && !q) {
     // tanti pezzi: sezioni richiudibili per autore (i suonati di recente restano in cima, fuori dalle sezioni)
     const recenti = L.filter(x => x.ultima).slice(0, 6), resto = L.filter(x => !recenti.includes(x)), per = new Map();
     for (const x of resto) { const a = (x.autore || 'Senza autore').replace(/\s*\(.*\)$/, ''); if (!per.has(a)) per.set(a, []); per.get(a).push(x); }
     const gruppi = [...per.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0], 'it'));
+    for (const [, l] of gruppi) l.sort((x, y) => (x.livello || 9) - (y.livello || 9) || x.titolo.localeCompare(y.titolo, 'it'));
+    C_.ordine = [...recenti, ...gruppi.flatMap(g => g[1])].map(x => x.id);
     box.innerHTML = (recenti.length ? `<h3 class="small mute" style="margin:4px 0 0">Suonati di recente</h3>${recenti.map(itemHtml).join('')}` : '')
-      + gruppi.map(([a, l]) => `<details class="grp"><summary>${esc(a)} <span class="cnt">${l.length}</span></summary><div class="lista">${l.sort((x, y) => (x.livello || 9) - (y.livello || 9) || x.titolo.localeCompare(y.titolo, 'it')).map(itemHtml).join('')}</div></details>`).join('');
+      + gruppi.map(([a, l]) => `<details class="grp"><summary>${esc(a)} <span class="cnt">${l.length}</span></summary><div class="lista">${l.map(itemHtml).join('')}</div></details>`).join('');
   } else {
     box.innerHTML = L.slice(0, C_.quanti).map(itemHtml).join('');
     if (L.length > C_.quanti) { piu.innerHTML = `<button class="btn" type="button">Mostra altri ${Math.min(40, L.length - C_.quanti)}</button>`; piu.firstChild.onclick = () => { C_.quanti += 40; renderBrani(); }; }
@@ -400,7 +404,7 @@ const Studio = {
   practiceSec: 0, practiceSaved: 0, lastActive: 0,
   async open(id) {
     if (this.id === id && this.score) { this.applyPreset(); return; }
-    this.leave(); this.id = id; this.result = null; this.recBlob = null;
+    this.leave(); this.id = id; this.result = null; this.recBlob = null; Barra.apri();
     $('risultati').classList.add('hide'); $('consiglioTxt').textContent = '';
     if (id.startsWith('gi-')) { try { await Giuliani.carica(); } catch {} if (this.id !== id) return; }
     const ex = esercizio(id); this.fromEs = !!ex;
@@ -434,10 +438,10 @@ const Studio = {
       $('bpm').value = bpm; $('bpmLab').textContent = bpm;
       this.view = this.xml && window.opensheetmusicdisplay ? 'spartito' : 'tab';
       $('vista').classList.toggle('hide', !this.xml);
-      await this.draw();
+      await this.draw(); if (this.id !== id) return;
       this.applyPreset();
       if (this.item.ultimoRisultato) this.showStored(this.item.ultimoRisultato);
-      if (this.dopo) { const d = this.dopo; this.dopo = null; setTimeout(() => $(d === 'tara' ? 'taraBtn' : 'cambiBtn').click(), 300); }
+      if (this.dopo) { const d = this.dopo; this.dopo = null; setTimeout(() => { if (this.id !== id) return; if (d === 'suona') Live.start(); else $(d === 'tara' ? 'taraBtn' : 'cambiBtn').click(); }, 300); }
     } catch (err) { $('score').innerHTML = `<div class="msg">Non riesco ad aprire lo spartito: ${esc(err.message || err)}</div>`; }
     this.tick();
   },
@@ -456,6 +460,8 @@ const Studio = {
       const div = document.createElement('div'); box.append(div);
       this.osmd = new opensheetmusicdisplay.OpenSheetMusicDisplay(div, { autoResize: true, backend: 'svg', drawTitle: true, drawComposer: true, drawPartNames: false, followCursor: true, cursorsOptions: [{ type: 0, color: '#d4a84b', alpha: 0.5, follow: true }] });
       this.osmd.EngravingRules.ColoringEnabled = true;
+      this.osmd.EngravingRules.TupletNumbersInTabs = false; // il 3 e il 6 si leggono sul pentagramma
+      this.osmd.EngravingRules.VoiceSpacingAddendVexflow = Math.max(this.osmd.EngravingRules.VoiceSpacingAddendVexflow, 3);
       if (this.xmlTab == null) { try { this.xmlTab = C.addTab(this.xml, this.score.notes); } catch (e) { console.warn('tab', e.message); this.xmlTab = this.xml; } }
       await this.osmd.load(this.xmlTab); // pentagramma con sotto la tablatura
       this.osmd.zoom = box.clientWidth < 600 ? 0.62 : 0.85;
@@ -788,7 +794,7 @@ const Live = {
   async riparti(perche) {
     if (this.riparto) return; this.riparto = true; const giro = this.giro; this.tentativi++;
     try {
-      if (this.tentativi > 3) { this.guasto = true; const m = perche === 'fermo' ? 'L\'audio del telefono non parte.' : 'Il microfono non manda suono.'; this.show(m + ' Il telefono è collegato in Bluetooth all\'auto o alle cuffie? Scollegalo e riprova. Se no, chiudi le altre app che usano il microfono.'); avviso(m + ' Il telefono è collegato in Bluetooth all\'auto o alle cuffie? Scollegalo e riprova. Se no, chiudi le altre app che usano il microfono.'); logProblema('dal vivo non parte: ' + perche, Audio.ctx && Audio.ctx.state); return; }
+      if (this.tentativi > 3) { this.guasto = true; Catena.ferma(); const m = perche === 'fermo' ? 'L\'audio del telefono non parte.' : 'Il microfono non manda suono.'; this.show(m + ' Il telefono è collegato in Bluetooth all\'auto o alle cuffie? Scollegalo e riprova. Se no, chiudi le altre app che usano il microfono.'); avviso(m + ' Il telefono è collegato in Bluetooth all\'auto o alle cuffie? Scollegalo e riprova. Se no, chiudi le altre app che usano il microfono.'); logProblema('dal vivo non parte: ' + perche, Audio.ctx && Audio.ctx.state); return; }
       this.show('L\'audio non parte, riprovo (' + this.tentativi + ' di 3)…');
       let stream = this.stream;
       if (perche === 'muto') { try { this.rec && this.rec.state !== 'inactive' && this.rec.stop(); } catch {} stream.getTracks().forEach(t => t.stop()); stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
@@ -802,12 +808,14 @@ const Live = {
     finally { this.riparto = false; }
   },
   async start() {
-    const st = Studio; if (!st.score || this.on) return;
+    const st = Studio; if (!st.score || this.on || this.avvio) return;
+    const idAvvio = st.id;
     Nota.chiudi(); st.stopAll(); st.active(); avvisoOff();
     scegliCreatura($('liveCreatura').value); const tara = this.taraInCorso = !!this.wantTara; this.wantTara = false;
-    let stream;
+    let stream; this.avvio = true;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
-    catch { avviso(inClaude() ? 'Qui dentro claude.ai il microfono è bloccato: apri Corde dal browser (catsassistant.github.io/corde).' : 'Microfono non disponibile: controlla il permesso del browser.'); logProblema('microfono negato (dal vivo)'); return; }
+    catch { this.avvio = false; Catena.ferma(); avviso(inClaude() ? 'Qui dentro claude.ai il microfono è bloccato: apri Corde dal browser (catsassistant.github.io/corde).' : 'Microfono non disponibile: controlla il permesso del browser.'); logProblema('microfono negato (dal vivo)'); return; }
+    this.avvio = false; if (st.id !== idAvvio || !st.score) { stream.getTracks().forEach(t => t.stop()); return; } // nel frattempo ho cambiato pezzo
     const { ctx, sr, src, anS, anL } = this.collega(stream);
     const played = tara ? { notes: [6, 5, 4, 3, 2, 1].map((c, i) => ({ midi: OPEN[c], string: c, fret: 0, startQ: i, measure: -1, inMeasureQ: i, durQ: 1 })) } : C.expand(st.score, $('ritornelli').checked, st.range());
     // spartito col capotasto suonato senza: stesse forme, tutto piu' basso di tanti semitoni quanti sono i tasti del capo
@@ -824,34 +832,36 @@ const Live = {
     // registro anche l'audio della prova, per la diagnosi (si scarica alla fine se serve)
     this.log = []; this.tStart = ctx.currentTime; this.diag = null; this.registra();
     this.giro = (this.giro || 0) + 1; this.tentativi = 0; this.riparto = false; this.guasto = false; this.orol = null; this.zeroAvviso = false; this.fermoAvviso = false;
-    $('livePanel').classList.remove('hide'); $('liveBtn').textContent = 'In ascolto…'; $('liveBtn').disabled = true;
+    $('livePanel').classList.remove('hide'); Barra.ascolto(true);
     $('liveSkip').classList.toggle('hide', this.mode === 'tempo');
-    $('livePanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('inizioLeggio').scrollIntoView({ behavior: 'smooth', block: 'start' });
     this.cursorTo(0);
-    if (this.mode === 'tempo') {
+    this.conto = this.mode === 'aspetta' && Catena.on; this.contoFino = 0;
+    if (this.mode === 'tempo' || this.conto) {
       const spq = 60 / this.bpm, out = new Float32Array(Math.ceil(spq * 4 * 44100) + 2000);
       for (let i = 0; i < 4; i++) C.click(out, 44100, i * spq, i === 0);
       this.countIn = out; this.spq = spq;
     }
     this.show('Silenzio un attimo: ascolto la stanza…');
-    this.zeroDa = null; this.acceptedAt = 0; this.segInit(); this.wakeOn();
+    this.contoDa = ctx.currentTime; this.contoK = 0; this.zeroDa = null; this.acceptedAt = 0; this.segInit(); this.wakeOn();
     this.timer = setInterval(() => this.tick(), 10);
   },
   stop(silent) {
     if (!this.on) return;
     this.on = false; clearInterval(this.timer);
-    try { this.wake && this.wake.release(); } catch {} this.wake = null;
-    try { if (this.rec && this.rec.state !== 'inactive') { const chunks = this.recChunks, info = { quando: new Date().toISOString(), brano: Studio.item && Studio.item.titolo, modo: this.mode, ascolto: CREATURA.nome, senzaCapo: this.giu || 0, calcoloMs: +(this.calc || 0).toFixed(2), rumore: Math.round(this.nfLev), taratura: Tara.get(), pos: this.pos, note: this.groups.length, attacchi: this.log };
-      this.rec.onstop = () => { this.diag = { blob: new Blob(chunks, { type: this.rec.mimeType || 'audio/webm' }), info }; $('diagBtn').classList.remove('hide'); Prove.salva(this.diag); if (!silent && !Drill.on) Nota.offri(this.diag); }; this.rec.stop(); } } catch {}
+    if (!Catena.on) this.wakeOff();
+    try { if (this.rec && this.rec.state !== 'inactive') { const chunks = this.recChunks, info = { quando: new Date().toISOString(), brano: Studio.item && Studio.item.titolo, id: Studio.id, catena: Catena.on ? Catena.giro : 0, modo: this.mode, ascolto: CREATURA.nome, senzaCapo: this.giu || 0, calcoloMs: +(this.calc || 0).toFixed(2), rumore: Math.round(this.nfLev), taratura: Tara.get(), pos: this.pos, note: this.groups.length, attacchi: this.log };
+      this.rec.onstop = () => { this.diag = { blob: new Blob(chunks, { type: this.rec.mimeType || 'audio/webm' }), info }; $('diagBtn').classList.remove('hide'); Prove.salva(this.diag); if (!silent && !Drill.on && !Catena.on) Nota.offri(this.diag); }; this.rec.stop(); } } catch {}
     try { this.stream.getTracks().forEach(t => t.stop()); this.src.disconnect(); } catch {}
-    $('liveBtn').textContent = 'Suona, ti ascolto'; $('liveBtn').disabled = false; $('livePanel').classList.add('hide');
+    Barra.ascolto(false); if (!Catena.on) $('livePanel').classList.add('hide');
     try { Studio.osmd && Studio.osmd.cursor.hide(); } catch {}
     if (this.mode === 'tara') { if (!silent) this.taraFine(); return; }
     if (!silent && this.results.length) this.finish();
     else if (!silent || silent === 'utente') Drill.stopAll();
   },
   /* schermo sempre acceso mentre ascolto: se si spegne, Android toglie il microfono alla pagina */
-  async wakeOn() { try { if (navigator.wakeLock && this.on) this.wake = await navigator.wakeLock.request('screen'); } catch { this.wake = null; } },
+  wakeOff() { try { this.wake && this.wake.release(); } catch {} this.wake = null; },
+  async wakeOn() { try { if (this.wake && !this.wake.released) return; if (navigator.wakeLock && (this.on || Catena.on)) this.wake = await navigator.wakeLock.request('screen'); } catch { this.wake = null; } },
   cursorTo(gi) {
     const st = Studio; if (!st.osmd || !this.stops) return;
     const q = this.groups[gi] ? this.groups[gi].q : Infinity;
@@ -890,7 +900,7 @@ const Live = {
     else if (vero - this.orol.da > 400) {
       if (ctx.state !== 'running' && ctx.resume) ctx.resume().catch(() => {});
       if (this.nfL == null) { if (vero - this.orol.da > 1200) this.riparti('fermo'); }
-      else if (vero - this.orol.da > 2000 && !this.fermoAvviso) { this.fermoAvviso = true; avviso('L\'audio del telefono si è fermato: premi Fine e ricomincia.'); logProblema('orologio audio fermo', ctx.state); }
+      else if (vero - this.orol.da > 2000 && !this.fermoAvviso) { this.fermoAvviso = true; avviso('L\'audio del telefono si è fermato: premi Ferma e ricomincia.'); logProblema('orologio audio fermo', ctx.state); }
       return;
     }
     this.anS.getFloatFrequencyData(this.fS);
@@ -919,9 +929,15 @@ const Live = {
       for (let i = 0; i < dB.length; i++) { const v = this.cal.map(c => c.L[i]).sort((a, b) => a - b); this.nfL[i] = v[Math.floor(v.length / 2)] * 1.5 + 1e-7; }
       this.cal = null;
       if (this.mode === 'tempo') { Audio.play(this.countIn, 44100); this.t0 = now + this.spq * 4; this.show('Pronti…'); }
+      else if (this.conto) { Audio.play(this.countIn, 44100); this.contoFino = now + this.spq * 4; this.show('Pronti… 4'); }
       else this.show();
       return;
     }
+    if (this.contoFino) { // in catena: quattro battiti di conto, quello che sento intanto non vale
+      if (now < this.contoFino) { const z = this.or7; z.an.getFloatTimeDomainData(z.buf); z.o.senti(z.buf, Math.round(now * this.sr)); const k = Math.min(4, Math.ceil((this.contoFino - now) / this.spq)); if (k !== this.contoK) { this.contoK = k; this.show('Pronti… ' + k); } return; }
+      this.contoDa = this.contoFino; this.contoFino = 0; this.show(); Barra.pulisci();
+    }
+    if (Catena.on && this.mode === 'aspetta' && now - Math.max(this.acceptedAt, this.contoDa || 0) > Catena.ATTESA) { Catena.ferma('Non ti sento suonare da un po\': mi fermo.'); this.stop(true); return; }
     // 2) ogni nota che nasce: la testa decide dove sei
     const z = this.or7; z.an.getFloatTimeDomainData(z.buf);
     for (const e of z.o.senti(z.buf, Math.round(now * this.sr))) {
@@ -995,7 +1011,7 @@ const Live = {
   },
   skip() { const g = this.groups[this.pos]; if (!g) return; this.mark(g, 'manca'); this.next(); },
   async finish() {
-    const st = Studio, rs = this.results;
+    const st = Studio, rs = this.results, id = st.id;
     const per = st.score && C.expand(st.score, $('ritornelli').checked, st.range()).measures.map(m => {
       const r = rs.filter(x => x.k === m.k); const ok = r.filter(x => x.status === 'ok').length;
       return { measure: m.measure, k: m.k, notes: r.length, ok, acc: r.length ? ok / r.length : 1, rhythmOff: r.filter(x => x.rhythm).length, bpm: null };
@@ -1008,7 +1024,8 @@ const Live = {
     $('rTitolo').textContent = this.mode === 'aspetta' ? 'Com\'è andata (dal vivo, al tuo passo)' : 'Com\'è andata (dal vivo, a tempo)';
     await st.saveResult(res);
     if (Drill.on) { Drill.after(res); return; }
-    $('risultati').scrollIntoView({ behavior: 'smooth' });
+    if (st.id !== id) return;
+    Barra.esito(res); if (Catena.on) Catena.dopo(res);
   }
 };
 
@@ -1146,18 +1163,17 @@ const Drill = {
     $('da').value = this.full[0]; $('a').value = this.full[1]; $('liveMode').value = this.prevMode; $('drillInfo').classList.add('hide');
   }
 };
-$('drillBtn').onclick = () => { if (Studio.result) Drill.start(Studio.result); };
-$('cambiBtn').onclick = () => Drill.startCambi();
-$('taraBtn').onclick = () => { Live.wantTara = true; Live.start(); };
+$('drillBtn').onclick = () => { Catena.ferma(); if (Studio.result) Drill.start(Studio.result); };
+$('cambiBtn').onclick = () => { Catena.ferma(); Drill.startCambi(); };
+$('taraBtn').onclick = () => { Catena.ferma(); Live.wantTara = true; Live.start(); };
 $('taraImp').onclick = () => { Studio.dopo = 'tara'; location.hash = '#brano-es-vuote'; };
 { const t = Tara.get(); if (t) $('taraInfo').textContent = `Tarata il ${new Date(t.data).toLocaleDateString('it-IT')}.`; }
-$('liveBtn').onclick = () => Live.start();
+$('liveBtn').onclick = () => Barra.premi();
 try { $('liveSenzaCapo').checked = localStorage.getItem('corde-senzacapo') === '1'; } catch {}
 $('liveSenzaCapo').onchange = () => { try { localStorage.setItem('corde-senzacapo', $('liveSenzaCapo').checked ? '1' : '0'); } catch {} };
 try { $('liveCreatura').value = CREATURE[localStorage.getItem('corde-ascolta')] ? localStorage.getItem('corde-ascolta') : '8'; } catch {}
 $('liveCreatura').onchange = () => { try { localStorage.setItem('corde-ascolta', $('liveCreatura').value); } catch {} };
 try { ['corde-nuovo', 'corde-creatura', 'corde-sens'].forEach(k => localStorage.removeItem(k)); } catch {} // scelte dell'ascolto vecchio
-$('liveStop').onclick = () => { Drill.stopAll(); Live.stop(); };
 $('liveSkip').onclick = () => Live.skip();
 $('diagBtn').onclick = () => {
   const d = Live.diag; if (!d) return;
@@ -1345,7 +1361,7 @@ const Lezione = {
       { n: 4, tx: `A velocità (${this.target()} bpm): 90% di note giuste. Così la lezione è superata.`, btn: mic ? 'A velocità' : 'Suono io', go: () => { this.bpm(this.target()); mic ? this.live('tempo') : Studio.play(true); } }];
   },
   bpm(v) { $('bpm').value = v; $('bpmLab').textContent = v; },
-  live(m) { $('liveMode').value = m; Live.start(); },
+  live(m) { Catena.ferma(); $('liveMode').value = m; Live.start(); },
   stato() { return (brano(Studio.id) || {}).lezione || {}; },
   mostra() {
     const card = $('lezCard'); if (!this.attiva()) { card.classList.add('hide'); return; }
@@ -1459,13 +1475,74 @@ const Repo = {
   }
 };
 
+/* ---------------- Barra del leggio e catena ----------------
+   La barra in basso c'è sempre: precedente, suona/ancora/ferma, prossimo, e l'esito della prova senza spostare la pagina.
+   La catena fa tutto senza toccare il telefono: esito, quattro battiti di conto, si riparte. */
+const Serie = {
+  lista(id) {
+    if (id.startsWith('gi-')) return Array.from({ length: 120 }, (_, i) => 'gi-' + String(i + 1).padStart(3, '0'));
+    if (id.startsWith('es-')) return S.es.filter(e => ES_MANO(e.id) === ES_MANO(id)).map(e => e.id);
+    const b = brano(id); if (b && b.categoria === 'metodo') return S.brani.filter(x => x.categoria === 'metodo').sort((a, c) => (a.ordine || 999) - (c.ordine || 999)).map(x => x.id);
+    return Catalogo.ordine || [];
+  },
+  accanto(id, d) { const l = this.lista(id), i = l.indexOf(id); return i < 0 ? null : l[i + d] || null; }
+};
+const Barra = {
+  apri() { this.pulisci(); $('liveBtn').textContent = 'Suona'; this.lati(); this.misura(); },
+  lati() { const id = Studio.id; $('barPrec').disabled = !id || !Serie.accanto(id, -1); $('barPross').disabled = !id || !Serie.accanto(id, 1); },
+  misura() { document.body.style.setProperty('--barra', $('barra').offsetHeight + 'px'); },
+  pulisci() { $('barEsito').classList.add('hide'); this.misura(); },
+  ascolto(on) { $('liveBtn').textContent = on || Catena.on ? 'Ferma' : 'Ancora'; if (on && !Catena.on) this.pulisci(); },
+  dice(voto, poi, si) { $('barVoto').textContent = voto; $('barVoto').classList.toggle('si', !!si); $('barPoi').textContent = poi || ''; $('barEsito').classList.remove('hide'); this.misura(); },
+  pulita(res) { const s = res.summary; return s.acc >= .9 && (s.rhythm == null || s.rhythm >= .8); },
+  esito(res) { const s = res.summary, si = this.pulita(res); this.dice(Math.floor(s.acc * 100 + 1e-6) + '% giuste' + (si ? ' · pulito' : ''), s.rhythm == null ? '' : `A tempo ${pct(s.rhythm)}`, si); },
+  premi() {
+    if (Live.on) { const c = Catena.on; Catena.ferma(); Drill.stopAll(); Live.stop(); if (c) $('livePanel').classList.add('hide'); return; }
+    if (Catena.on || Drill.on) { Catena.ferma(); Drill.stopAll(); return; }
+    if (Catena.attiva) Catena.parti(); Live.start();
+  },
+  vai(d) {
+    const id = Studio.id && Serie.accanto(Studio.id, d); if (!id) return;
+    Catena.cancella(); if (!inClaude()) { Studio.dopo = 'suona'; if (Catena.attiva) Catena.parti(); } Catena.atteso = id; apri(id);
+  }
+};
+const Catena = {
+  attiva: false, on: false, atteso: null, giro: 0, timer: null, ATTESA: 25, PAUSA: 2500,
+  regola() { return $('catRegola').value; },
+  mostra() { $('catOn').setAttribute('aria-pressed', String(this.attiva)); $('catRegola').classList.toggle('hide', !this.attiva); Barra.misura(); },
+  parti() { if (!this.on) this.giro = 1; this.on = true; this.atteso = Studio.id; Live.wakeOn(); },
+  cancella() { clearTimeout(this.timer); this.timer = null; },
+  ferma(perche) {
+    this.cancella(); if (!this.on) return; this.on = false;
+    if (!Live.on) { Live.wakeOff(); $('livePanel').classList.add('hide'); $('liveBtn').textContent = 'Ancora'; }
+    if (perche) Barra.dice('Catena ferma', perche);
+  },
+  dopo(res) {
+    if (!res.summary.ok) { this.ferma('Non ho sentito note giuste: mi fermo.'); return; }
+    const si = Barra.pulita(res), r = this.regola(), avanti = r === 'avanti' || (r === 'pulito' && si), id = avanti ? Serie.accanto(Studio.id, 1) : Studio.id;
+    if (!id) { this.ferma('La serie è finita. Bravo!'); Barra.dice(Math.floor(res.summary.acc * 100 + 1e-6) + '% giuste' + (si ? ' · pulito' : ''), 'La serie è finita.', si); return; }
+    $('barPoi').textContent = [$('barPoi').textContent, avanti ? 'Ora il prossimo' : 'Si ripete'].filter(Boolean).join(' · ');
+    this.giro = avanti ? 1 : this.giro + 1; this.cancella();
+    this.timer = setTimeout(() => { if (!this.on) return; if (avanti) { this.atteso = id; Studio.dopo = 'suona'; apri(id); } else Live.start(); }, this.PAUSA);
+  }
+};
+$('barPrec').onclick = () => Barra.vai(-1);
+$('barPross').onclick = () => Barra.vai(1);
+$('barDett').onclick = () => { Catena.ferma(); $('risultati').scrollIntoView({ behavior: 'smooth' }); };
+try { Catena.attiva = localStorage.getItem('corde-catena') === '1' && !inClaude(); const r = localStorage.getItem('corde-catena-regola'); if (r) $('catRegola').value = r; if (!$('catRegola').value) $('catRegola').value = 'pulito'; } catch {}
+$('catOn').onclick = () => { Catena.attiva = !Catena.attiva; try { localStorage.setItem('corde-catena', Catena.attiva ? '1' : '0'); } catch {} if (!Catena.attiva) Catena.ferma(); else if (Live.on && Live.mode !== 'tara' && !Drill.on) Catena.parti(); Catena.mostra(); };
+$('catRegola').onchange = () => { try { localStorage.setItem('corde-catena-regola', $('catRegola').value); } catch {} };
+Catena.mostra(); addEventListener('resize', () => Barra.misura());
+
 /* ---------------- Prove nell'archivio privato ----------------
    Alla fine di "Suona dal vivo" l'audio e i dati vanno da soli in prove/ del repository degli spartiti. Solo se l'interruttore è acceso
-   e solo se GitHub conferma che il repository è PRIVATO. Senza rete la prova resta in coda sul dispositivo (al massimo 8). */
+   e solo se GitHub conferma che il repository è PRIVATO. Senza rete la prova resta in coda sul dispositivo (al massimo 40). */
 const Prove = {
-  CODA: 'prove-coda/lista', MAX: 8, occupato: false,
+  CODA: 'prove-coda/lista', MAX: 40, occupato: false, turno: Promise.resolve(),
+  // una modifica alla volta: in catena si salva una prova mentre se ne spedisce un'altra, e nessuna si deve perdere
+  coda(fn) { const p = this.turno.then(async () => { const c = (await Store.get(this.CODA)) || { l: [] }; fn(c); await Store.set(this.CODA, c); return c; }); this.turno = p.catch(() => {}); return p; },
   attivo() { try { return localStorage.getItem('corde-prove') === '1' && !inClaude(); } catch { return false; } },
-  dice(t, avviso) { $('proveStato').textContent = t; $('proveLive').textContent = t; if (avviso) toast(t); },
+  dice(t, avviso) { $('proveStato').textContent = t; $('proveLive').textContent = t; if (avviso && !Catena.on) toast(t); },
   mostra() { const on = this.attivo(); $('proveOn').checked = on; $('proveLive').classList.toggle('hide', !on); if (on) $('proveLive').textContent = 'Le prove si salvano da sole nel tuo archivio privato.'; },
   b64(blob) { return new Promise((res, rej) => { const f = new FileReader(); f.onload = () => res(String(f.result).split(',')[1] || ''); f.onerror = () => rej(new Error('non riesco a leggere l\'audio')); f.readAsDataURL(blob); }); },
   api(cfg, path, opt) { return fetch(`https://api.github.com/repos/${cfg.nome.split('/').map(encodeURIComponent).join('/')}${path}`, { cache: 'no-store', ...opt, headers: { Authorization: 'Bearer ' + cfg.token, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' } }); },
@@ -1488,8 +1565,8 @@ const Prove = {
   // la nota vocale viaggia nella stessa coda, col nome della prova a cui si riferisce
   async salvaNota(nome, blob) {
     try {
-      const audio = await this.b64(blob), coda = (await Store.get(this.CODA)) || { l: [] };
-      coda.l.push({ nome, nota: true, ext: this.est(blob), audio }); await Store.set(this.CODA, coda);
+      const audio = await this.b64(blob);
+      await this.coda(c => c.l.push({ nome, nota: true, ext: this.est(blob), audio }));
     } catch (e) { this.dice('Nota non salvata: ' + (e.message || e), true); return; }
     while (this.occupato) await new Promise(r => setTimeout(r, 500));
     this.manda();
@@ -1497,15 +1574,14 @@ const Prove = {
   async salva(d) {
     if (!this.valida(d)) return;
     try {
-      const t = this.nome(d), ext = this.est(d.blob);
-      const coda = (await Store.get(this.CODA)) || { l: [] };
-      coda.l.push({ nome: t, ext, audio: await this.b64(d.blob), info: d.info }); while (coda.l.filter(x => !x.nota).length > this.MAX) coda.l.splice(coda.l.findIndex(x => !x.nota), 1);
-      await Store.set(this.CODA, coda);
+      const t = this.nome(d), ext = this.est(d.blob), audio = await this.b64(d.blob);
+      await this.coda(c => { c.l.push({ nome: t, ext, audio, info: d.info }); while (c.l.filter(x => !x.nota).length > this.MAX) c.l.splice(c.l.findIndex(x => !x.nota), 1); });
     } catch (e) { this.dice('Prova non salvata: ' + (e.message || e), true); return; }
     this.manda();
   },
   async manda() {
-    if (!this.attivo() || this.occupato) return;
+    if (!this.attivo()) return; if (this.occupato) { this.ancora = true; return; }
+    this.ancora = false;
     const cfg = Repo.get(); if (!cfg.nome || !cfg.token) { this.dice('Per salvare le prove servono repository e token (pagina Brani).'); return; }
     let coda = (await Store.get(this.CODA)) || { l: [] }; if (!coda.l.length) return;
     if (!navigator.onLine) { this.dice(`Sei offline: ${coda.l.length} prove in attesa.`); return; }
@@ -1516,12 +1592,12 @@ const Prove = {
         const p = coda.l[0], base = 'prove/' + p.nome.slice(0, 7) + '/' + p.nome;
         await this.metti(cfg, base + (p.nota ? '-nota.' : '.') + p.ext, p.audio, (p.nota ? 'Nota vocale ' : 'Prova ') + p.nome);
         if (p.nota) note++; else await this.metti(cfg, base + '.json', await this.b64(new Blob([JSON.stringify(p.info)])), 'Prova ' + p.nome + ' (dati)');
-        coda = (await Store.get(this.CODA)) || { l: [] }; coda.l = coda.l.filter(x => x.nome !== p.nome || !!x.nota !== !!p.nota); await Store.set(this.CODA, coda); if (!p.nota) n++;
+        coda = await this.coda(c => { c.l = c.l.filter(x => x.nome !== p.nome || !!x.nota !== !!p.nota); }); if (!p.nota) n++;
       }
       const cosa = [n && (n === 1 ? 'Prova' : n + ' prove'), note && (note === 1 ? 'nota vocale' : note + ' note vocali')].filter(Boolean).join(' e ');
       this.dice(`Nel tuo archivio privato: ${cosa.toLowerCase()}.`, true);
-    } catch (e) { this.dice(`Prova in attesa: ${e.message || e}`, true); }
-    this.occupato = false;
+    } catch (e) { this.dice(`Prova in attesa: ${e.message || e}`, true); this.ancora = false; }
+    this.occupato = false; if (this.ancora) this.manda();
   },
   init() {
     if (inClaude()) return; this.mostra();
@@ -1646,7 +1722,7 @@ const Suona = {
     // aspetto che lo spartito sia disegnato, poi si parte: il cursore segue te
     for (let i = 0; i < 100; i++) { await new Promise(r => setTimeout(r, 150)); if (giro !== this.giro || location.hash !== '#brano-' + x.id) return; if (Studio.id === x.id && Studio.score && !$('score').querySelector('.msg') && $('score').children.length) break; if (i === 99) return; }
     await new Promise(r => setTimeout(r, 400)); if (giro !== this.giro || Live.on || location.hash !== '#brano-' + x.id) return;
-    $('liveMode').value = 'aspetta'; Live.start();
+    $('liveMode').value = 'aspetta'; if (Catena.attiva) Catena.parti(); Live.start();
   },
   ferma() { const r = this.rec; this.rec = null; if (r) { try { r.abort(); } catch {} } $('suonaMic').textContent = 'Dimmelo a voce'; $('suonaMic').classList.remove('on'); },
   ascolta() {
@@ -1673,7 +1749,7 @@ function statusText() { return Store.mode === 'claude' ? 'Archivio: claude.ai' :
   try { await loadAll(); setStatus(statusText()); }
   catch (e) { setStatus('Archivio non raggiungibile'); S.loaded = true; }
   if (!inClaude()) $('recHint').textContent = 'Appoggia il telefono vicino alla chitarra e tocca Registra.';
-  else { $('recLive').classList.add('hide'); $('liveBox').classList.add('hide'); $('liveBtn').classList.add('hide'); $('liveMode').classList.add('hide'); $('recSteps').classList.remove('hide'); $('loadAudioLab').classList.add('main'); $('recHint').textContent = 'In claude.ai il microfono è bloccato, quindi si registra col telefono.'; }
+  else { $('recLive').classList.add('hide'); $('liveBox').classList.add('hide'); $('liveBtn').classList.add('hide'); $('liveMode').classList.add('hide'); $('catOn').classList.add('hide'); $('recSteps').classList.remove('hide'); $('loadAudioLab').classList.add('main'); $('recHint').textContent = 'In claude.ai il microfono è bloccato, quindi si registra col telefono.'; }
   Giuliani.carica().then(() => { if (/^#(oggi|esercizi)?$|^#esercizi/.test(location.hash || '#')) route(); }).catch(() => {});
   route();
   try { Repo.init(); } catch (e) { console.warn('repo', e.message); }
@@ -1681,5 +1757,6 @@ function statusText() { return Store.mode === 'claude' ? 'Archivio: claude.ai' :
   if ('serviceWorker' in navigator && !inClaude() && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
 addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') Studio.savePractice(); else if (Live.on) Live.wakeOn(); });
-window.__Live = Live; window.__Audio = Audio; window.__Lezione = Lezione; window.__Studio = Studio; window.__Prove = Prove; window.__Nota = Nota; window.__Suona = Suona; window.__Lib = Lib; window.__Catalogo = Catalogo; window.__Giuliani = Giuliani; window.__statoDi = statoDi;
+addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && Catena.on && !Live.on) Catena.ferma('Corde è andata in secondo piano: catena ferma.'); });
+window.__Live = Live; window.__Catena = Catena; window.__Barra = Barra; window.__Audio = Audio; window.__Lezione = Lezione; window.__Studio = Studio; window.__Prove = Prove; window.__Nota = Nota; window.__Suona = Suona; window.__Lib = Lib; window.__Catalogo = Catalogo; window.__Giuliani = Giuliani; window.__statoDi = statoDi;
 }
