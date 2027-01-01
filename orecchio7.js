@@ -15,11 +15,16 @@
     for (let l = 2; l <= n; l <<= 1) { const h = l >> 1, q = n / l; for (let i = 0; i < n; i += l) for (let k = 0; k < h; k++) { const c = g.c[k * q], s = g.s[k * q], a = i + k, b = a + h, u = re[b] * c - im[b] * s, v = re[b] * s + im[b] * c; re[b] = re[a] - u; im[b] = im[a] - v; re[a] += u; im[a] += v; } }
     const o = new Float32Array(quanti); for (let k = 0; k < quanti; k++) o[k] = Math.hypot(re[k], im[k]); return o;
   }
+  const hann8 = Float64Array.from({ length: 8192 }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / 8191));
   const mediana = a => { const b = a.slice().sort((x, y) => x - y), n = b.length; return n ? (n % 2 ? b[n >> 1] : (b[n / 2 - 1] + b[n / 2]) / 2) : 0; };
   class Orecchio7 {
     constructor(sr, cent = 0, soglia = 0.5) {
       this.sr = sr; this.soglia = soglia; this.hop = Math.round(sr * 0.01); this.fl = []; this.sp = []; this.i = null; this.ult = -99; this.attesa = [];
       this.pre = Math.round(sr * 0.01); this.d1 = Math.round(sr * 0.02); this.d2 = Math.round(sr * 0.07);
+      this.colpi = []; this.daAccordare = []; this.acc = { on: false, x: 0, y: 0, p: 0, n: 0, sicura: 0 }; this.intona(cent);
+    }
+    intona(cent) {
+      if (cent === this.cent) return; this.cent = cent; const sr = this.sr;
       this.bande = [-1, 0, 1].map(d => { const a = new Int32Array(NN * 14), b = new Int32Array(NN * 14); for (let m = 0; m < NN; m++) for (let h = 0; h < 14; h++) { const c = 440 * 2 ** ((NOTE0 + m - 69) / 12 + cent / 1200) * H[h] * 2 ** (d / 12); a[m * 14 + h] = Math.max(1, Math.floor(c * 2 ** (-35 / 1200) * NF / sr)); b[m * 14 + h] = Math.max(1, Math.ceil(c * 2 ** (35 / 1200) * NF / sr)); } return { a, b }; });
     }
     /* buf: gli ultimi campioni; fine: numero (assoluto) del campione dopo l'ultimo. Ritorna le note nate, appena si possono giudicare. */
@@ -30,12 +35,21 @@
         let f = 0; if (this.sp.length >= 2) { const v = this.sp[this.sp.length - 2]; for (let k = 2; k < 107; k++) if (d[k] > v[k]) f += d[k] - v[k]; }
         this.sp.push(d); if (this.sp.length > 2) this.sp.shift(); this.fl.push(f); this.fine1 = this.i + 1024; this.i += this.hop; this.picco();
       }
+      if (this.acc.on) while (this.daAccordare.length && this.daAccordare[0] + 9600 <= fine) this.ascoltaAccordatura(buf, this.daAccordare.shift(), base);
       const o = []; while (this.attesa.length && this.attesa[0] + this.d2 + W <= fine) { const e = this.giudica(buf, this.attesa.shift(), base); if (e) o.push(e); } return o;
     }
     picco() {
       const L = this.fl, n = L.length, i = n - 6; if (i < 12) return; if (n > 400) { L.splice(0, 200); this.ult -= 200; return this.picco(); }
       const v = L[i]; if (v <= 90 || i - this.ult <= 4) return; for (let k = i - 5; k <= i + 5; k++) if (L[k] > v) return; if (v <= 1.35 * mediana(L.slice(Math.max(0, i - 40), i))) return;
       this.ult = i; this.attesa.push(Math.floor(this.fine1 - 5 * this.hop - 0.012 * this.sr));
+    }
+    /* di quanto la chitarra è sotto o sopra il semitono: picchi fra 180 e 1400 Hz di ogni nota, media circolare con memoria corta (prova 77, 1/1/2027). Niente più taratura a mano */
+    ascoltaAccordatura(x, t, base) {
+      const n = 16384, h = this.sr / n, S = spettro(x, t + Math.round(this.sr * .029) - base, 8192, hann8, n, 520); let mx = 0, sx = 0, sy = 0; for (let k = 40; k < 480; k++) if (S[k] > mx) mx = S[k];
+      for (let k = Math.ceil(180 / h); k < 1400 / h; k++) if (S[k] > S[k - 1] && S[k] >= S[k + 1] && S[k] > .1 * mx) { const a = Math.log(S[k - 1] + 1e-12), b = Math.log(S[k]), c = Math.log(S[k + 1] + 1e-12), d = .5 * (a - c) / (a - 2 * b + c), z = 2 * Math.PI * 12 * Math.log2((k + d) * h / 440), w = Math.sqrt(S[k] / mx); sx += w * Math.cos(z); sy += w * Math.sin(z); }
+      // le corde di una chitarra sono scordate tutte nello stesso verso, una voce no: mi sposto solo se gli ultimi colpi vanno d'accordo (chitarra 0,83 o più, voce sotto 0,7)
+      const q = this.acc; q.x = q.x * .9 + sx; q.y = q.y * .9 + sy; q.p = q.p * .9 + Math.hypot(sx, sy); q.accordo = Math.hypot(q.x, q.y) / (q.p || 1);
+      if (++q.n >= 5 && q.accordo > .8) { q.sicura++; this.intona(Math.max(-45, Math.min(45, 5 * Math.round(Math.atan2(q.y, q.x) * 50 / Math.PI / 5)))); }
     }
     giudica(x, t, base) {
       const P = spettro(x, t - W - this.pre - base, W, hann, NF, NB), Q = spettro(x, t + this.d1 - base, W, hann, NF, NB), Q2 = spettro(x, t + this.d2 - base, W, hann, NF, NB);
@@ -49,6 +63,7 @@
         for (let j = 0; j < H2; j++) { let s = b2[j]; for (let k = 0; k < H1; k++) s += A[k] * w2[k * H2 + j]; B[j] = s > 0 ? s : 0; }
         let s = b3[0]; for (let k = 0; k < H2; k++) s += B[k] * w3[k]; const pr = 1 / (1 + Math.exp(-s)); if (pr > 0.03) { q[NOTE0 + m] = pr; som += pr; } if (pr > mx) { mx = pr; top = NOTE0 + m; }
       }
+      this.colpi.push({ t: t / this.sr, q }); if (this.colpi.length > 80) this.colpi.shift(); if (this.acc.on && mx >= this.soglia) this.daAccordare.push(t);
       return mx < this.soglia ? null : { t: t / this.sr, q, mx: 1, tot: Math.max(som, 1e-3), top, p: mx, fit: 1 };
     }
   }

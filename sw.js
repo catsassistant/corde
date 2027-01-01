@@ -1,5 +1,5 @@
 // Corde: funziona anche senza rete dopo la prima apertura
-const C='corde-v10', FILES=['./','index.html','orecchio7.js?v=1','riconosci.js?v=1','libreria/note.json?v=1','app.js?v=20270101f','core.js?v=20270101f','libreria/indice.json','worker.js','manifest.json','icona.svg','https://cdn.jsdelivr.net/npm/opensheetmusicdisplay@2.3.1/build/opensheetmusicdisplay.min.js'];
+const C='corde-v11', FILES=['./','index.html','orecchio7.js?v=2','riconosci.js?v=1','libreria/note.json?v=1','app.js?v=20270101g','core.js?v=20270101g','libreria/indice.json','worker.js','manifest.json','icona.svg','https://cdn.jsdelivr.net/npm/opensheetmusicdisplay@2.3.1/build/opensheetmusicdisplay.min.js'];
 self.addEventListener('install',e=>e.waitUntil(caches.open(C).then(c=>c.addAll(FILES)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
 // solo i file dell'app (stessa origine e la libreria dello spartito): GitHub e il resto vanno diretti, senza cache

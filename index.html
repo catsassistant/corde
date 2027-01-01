@@ -277,7 +277,7 @@ body.suona #liveSkip{grid-column:3;grid-row:1;min-height:42px}body.suona #livePa
     <div class="imp">
       <div class="card">
         <h3>Ascolto</h3>
-        <label class="f" style="margin-top:8px">Chi ascolta<select id="liveCreatura"><option value="8">Creatura 8 (nuova)</option><option value="7">Creatura 7</option></select></label>
+        <label class="f" style="margin-top:8px">Chi ascolta<select id="liveCreatura"><option value="9">Creatura 9 (nuova)</option><option value="8">Creatura 8</option></select></label>
         <div class="row" style="margin-top:10px"><button class="btn" id="taraImp" type="button">Fai la taratura (corde a vuoto)</button></div>
         <p class="small mute" style="margin-top:6px">Una volta sola: suoni le 6 corde a vuoto e la creatura si adatta alla tua accordatura.</p>
       </div>
@@ -338,7 +338,7 @@ body.suona #liveSkip{grid-column:3;grid-row:1;min-height:42px}body.suona #livePa
       <div class="small mute" id="liveDbg"></div>
       <div class="small" id="drillInfo" style="font-weight:600"></div>
     </div>
-    <div class="legend" id="legend"><span><i style="background:var(--ok)"></i>giusta</span><span><i style="background:var(--weak)"></i>debole</span><span><i style="background:var(--bad)"></i>sbagliata o mancante</span><span><i style="background:var(--late)"></i>fuori tempo</span></div>
+    <div class="legend" id="legend"><span><i style="background:var(--ok)"></i>giusta</span><span><i style="background:var(--weak)"></i>debole</span><span><i style="background:var(--bad)"></i>sbagliata o mancante</span><span><i style="background:var(--late)"></i>fuori tempo</span><span><i style="background:#8fa0b2"></i>non sentita bene</span></div>
     <div class="scorebox" id="score"><div class="msg">Caricamento dello spartito…</div></div>
     <div id="risultati" class="hide">
       <h2 id="rTitolo">Com'è andata</h2>
@@ -425,16 +425,16 @@ body.suona #liveSkip{grid-column:3;grid-row:1;min-height:42px}body.suona #livePa
   </form>
 </dialog>
 
-<script src="core.js?v=20270101f"></script>
+<script src="core.js?v=20270101g"></script>
 <script src="https://cdn.jsdelivr.net/npm/opensheetmusicdisplay@2.3.1/build/opensheetmusicdisplay.min.js"></script>
 <div id="notaBox" class="card hide" role="region" aria-label="Nota vocale sulla prova">
   <h3 id="notaTit" aria-live="polite">Com'è andata?</h3>
   <p class="small mute" id="notaTxt"></p>
   <div class="row"><button class="btn brass" id="notaVai">Racconta</button><button class="btn" id="notaNo">Non ora</button></div>
 </div>
-<script src="orecchio7.js?v=1"></script>
+<script src="orecchio7.js?v=2"></script>
 <script src="riconosci.js?v=1"></script>
-<script src="app.js?v=20270101f"></script>
+<script src="app.js?v=20270101g"></script>
 <script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
 </body>
 </html>
