@@ -126,7 +126,7 @@ function route() {
   if (v !== 'studio') Studio.leave();
   if (!S.loaded) return;
   if (v === 'oggi') renderOggi();
-  if (v === 'brani') renderBrani();
+  if (v === 'brani') { renderBrani(); Lib.mostra(); }
   if (v === 'esercizi') renderEsercizi();
   if (v === 'diario') renderDiario();
   if (v === 'studio') Studio.open(h.slice(6));
@@ -215,7 +215,7 @@ function renderBrani() {
   const list = S.brani.filter(b => !b.id.startsWith('es-') && !b.id.startsWith('pd-') && (f === 'tutti' || b.categoria === f))
     .sort((a, b) => (a.categoria || '').localeCompare(b.categoria || '') || (a.ordine || 999) - (b.ordine || 999) || a.titolo.localeCompare(b.titolo));
   $('listaBrani').innerHTML = list.length ? list.map(b => `<div class="card piece">
-      <div class="row" style="justify-content:space-between"><span class="pill">${esc(b.categoria === 'metodo' ? 'Metodo' + (b.ordine ? ' · n. ' + b.ordine : '') : 'Repertorio')}</span><span class="small mute">${esc(b.stato)}</span></div>
+      <div class="row" style="justify-content:space-between"><span class="pill">${esc(b.categoria === 'metodo' ? 'Metodo' + (b.ordine ? ' · n. ' + b.ordine : '') : b.categoria === 'libreria' ? 'Libreria' : 'Repertorio')}</span><span class="small mute">${esc(b.stato)}</span></div>
       <h3>${esc(b.titolo)}</h3><div class="small mute">${esc(b.autore || '')}</div>
       <div class="bar" title="note giuste nell'ultima prova"><i style="width:${Math.round((b.acc || 0) * 100)}%"></i></div>
       <div class="small mute">${esc(ago(b.ultima))}${b.acc != null ? ' · ' + pct(b.acc) + ' note giuste' : ''}${b.bpm ? ' · ' + b.bpm + '/' + (b.bpmObiettivo || '–') + ' bpm' : ''}</div>
@@ -1795,6 +1795,112 @@ const Nota = {
 $('notaVai').onclick = () => Nota.vai();
 $('notaNo').onclick = () => Nota.chiudi();
 
+/* ---------------- Libreria di studi liberi (Mutopia) ---------------- */
+const Lib = {
+  idx: null,
+  async carica() { if (!this.idx) { const r = await fetch('libreria/indice.json'); if (!r.ok) throw new Error('libreria non raggiungibile'); this.idx = await r.json(); } return this.idx; },
+  // la prima volta scarica lo spartito e lo mette nell'archivio: da lì in poi è un brano come gli altri
+  async prendi(id) {
+    if (brano(id) && await loadScoreFile(id)) return;
+    const e = (await this.carica()).find(x => x.id === id); if (!e) throw new Error('brano non trovato nella libreria');
+    const r = await fetch('libreria/' + e.file); if (!r.ok) throw new Error('spartito non raggiungibile'); const t = await r.text(), sc = C.parseMusicXML(t);
+    await saveScoreFile(id, 'musicxml', t);
+    const doc = { titolo: e.titolo, autore: e.autore, categoria: 'libreria', ordine: null, stato: 'da iniziare', bpm: null, bpmObiettivo: e.tempo + 20, tipo: 'musicxml', aggiunto: dayStr(), battute: null, note: sc.notes.length, misure: sc.measures.length, origine: 'libreria', capo: 0 };
+    await Store.set('brani/' + id, doc); S.brani.push({ id, ...doc });
+  },
+  async mostra() {
+    const box = $('listaLib'); try { await this.carica(); } catch (e) { box.innerHTML = `<p class="small mute">${esc(e.message)}</p>`; return; }
+    const lv = +$('libLiv').value;
+    box.innerHTML = this.idx.filter(x => x.livello === lv).map(x => `<button class="btn voce" data-lib="${esc(x.id)}"><span>${esc(x.titolo)}</span><span class="small mute">${x.battute} battute${x.arp ? ' · arpeggio' : ''}</span></button>`).join('');
+    box.querySelectorAll('[data-lib]').forEach(b => b.onclick = () => Suona.vai({ id: b.dataset.lib }, false));
+  }
+};
+$('libLiv').onchange = () => Lib.mostra();
+
+/* ---------------- "Cosa vuoi suonare?": a voce o scritto, e parte ---------------- */
+const Suona = {
+  rec: null, giro: 0,
+  UNITA: ['zero', 'uno', 'due', 'tre', 'quattro', 'cinque', 'sei', 'sette', 'otto', 'nove', 'dieci', 'undici', 'dodici', 'tredici', 'quattordici', 'quindici', 'sedici', 'diciassette', 'diciotto', 'diciannove'],
+  DECINE: { venti: 20, trenta: 30, quaranta: 40, cinquanta: 50, sessanta: 60, settanta: 70, ottanta: 80, novanta: 90, cento: 100 },
+  VIA: new Set('voglio vorrei suonare suona suono suoniamo fammi fare facciamo metti apri parti parte partire cerca trova adesso ora per favore il lo la le gli i un uno una di del della dei da a al in con e che mi me brano pezzo canzone numero n no op opera the'.split(' ')),
+  numero(w) { const u = this.UNITA.indexOf(w); if (u >= 0) return u; for (const [d, v] of Object.entries(this.DECINE)) { if (w === d) return v; const rad = d.slice(0, -1); if (w.startsWith(rad)) { const z = this.UNITA.indexOf(w.slice(w.startsWith(d) ? d.length : rad.length).replace(/^tré$/, 'tre')); if (z > 0 && z < 10) return v + z; } } return null; },
+  parole(t) { return t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean); },
+  chiavi(t) {
+    // "p i m a" detto a lettere diventa una parola sola; in una scala "mi" e "la" sono note, non parole da buttare
+    t = this.parole(t).join(' ').replace(/^.*?\b(?=scala\b)/, '').replace(/\b[pima](?: [pima]){2,}\b/g, m => m.replace(/ /g, '')); const scala = /\b(scala|maggiore|minore)\b/.test(t);
+    return this.parole(t).filter(w => w !== 'uno' || /numero uno|n uno|op/.test(t)).map(w => { const n = this.numero(w); return n == null ? w : String(n); }).filter(w => !this.VIA.has(w) || (scala && (w === 'mi' || w === 'la'))); },
+  lev(a, b) { let p = Array.from({ length: b.length + 1 }, (_, i) => i); for (let i = 1; i <= a.length; i++) { const q = [i]; for (let j = 1; j <= b.length; j++) q[j] = Math.min(p[j] + 1, q[j - 1] + 1, p[j - 1] + (a[i - 1] !== b[j - 1])); p = q; } return p[b.length]; },
+  simile(a, b) { if (a === b) return 1; if (/^\d+$/.test(a) || /^\d+$/.test(b)) return 0; if (a.length >= 4 && b.length >= 4 && (a.startsWith(b) || b.startsWith(a))) return .88; const l = Math.min(a.length, b.length), d = l >= 4 ? this.lev(a, b) : 9; return d === 1 ? .82 : d === 2 && l >= 7 ? .72 : 0; },
+  async tutti() {
+    const l = [...S.pd.map(e => ({ id: e.id, titolo: e.titolo, sotto: e.autore, extra: /Romance/.test(e.titolo) ? 'romanza anonimo spagnolo' : /Elisa/.test(e.titolo) ? 'fur elise beethoven' : e.autore, peso: .04 })),
+      ...S.brani.filter(b => !/^(es|pd|lib)-/.test(b.id)).map(b => ({ id: b.id, titolo: b.titolo, sotto: b.autore || '', extra: b.autore || '', peso: .05 })),
+      ...S.es.map(e => ({ id: e.id, titolo: e.titolo, sotto: 'Esercizio · livello ' + e.livello, extra: 'esercizio tecnica', liv: e.livello, peso: .03 }))];
+    try { (await Lib.carica()).forEach(e => l.push({ id: e.id, titolo: e.titolo, sotto: `${e.autore} · livello ${e.livello}`, extra: e.autore + (e.arp ? ' arpeggio' : ''), liv: e.livello, peso: 0 })); } catch {}
+    return l;
+  },
+  async cerca(testo) {
+    const grezze = this.parole(testo), ha = (...p) => p.some(x => grezze.includes(x)), L = await this.tutti(), q = this.chiavi(testo);
+    const mai = x => !(brano(x.id) || {}).ultima, caso = l => l.length ? [l[Math.random() * l.length | 0]] : [];
+    if (ha('ultimo', 'ultima', 'continua', 'riprendi', 'nuovo') && q.filter(w => !/^(ultim|continu|riprend|nuov|volt)/.test(w)).length === 0 && !/qualcosa/.test(testo)) { const u = allSessions()[0], x = u && L.find(z => z.id === u.brano); if (x) return { sicuro: true, l: [x] }; }
+    if (ha('qualcosa', 'sorprendimi', 'caso', 'facile', 'facili')) { const l = L.filter(x => x.id.startsWith('lib-') && x.liv <= (ha('facile', 'facili') ? 1 : 2)); return { sicuro: true, l: caso(l.filter(mai).length ? l.filter(mai) : l) }; }
+    if (q.length && q.every(w => /^(eserciz|tecnic|riscaldament)/.test(w))) { const l = S.es.map(e => ({ e, u: (brano(e.id) || {}).ultima || '0000' })).sort((a, b) => a.u.localeCompare(b.u) || a.e.livello - b.e.livello); return { sicuro: true, l: [L.find(x => x.id === l[0].e.id)] }; }
+    if (!q.length) return { sicuro: false, l: [] };
+    const P = L.map(x => {
+      const t = this.chiavi(x.titolo.replace(/\(.*?\)/g, ' ')), ex = this.chiavi(x.extra || ''), usate = new Set(); let s = 0;
+      for (const w of q) { let b = 0, k = -1; t.forEach((z, i) => { if (usate.has(i)) return; const v = this.simile(w, z); if (v > b) { b = v; k = i; } }); if (b) usate.add(k); else b = .7 * Math.max(0, ...ex.map(z => this.simile(w, z))); s += b; }
+      return { ...x, v: s / q.length * .8 + usate.size / Math.max(1, t.length) * .2 + (x.peso || 0) };
+    }).filter(x => x.v >= .5).sort((a, b) => b.v - a.v);
+    if (!P.length) return { sicuro: false, l: [] };
+    return { sicuro: P[0].v >= (P[1] ? .78 : .62) && (!P[1] || P[0].v - P[1].v >= (P[0].v >= 1 ? .04 : .07)), l: P.filter(x => x.v >= P[0].v - .2).slice(0, 5) };
+  },
+  dice(t) { $('suonaDice').textContent = t; },
+  async chiedi(testo) {
+    testo = testo.trim(); if (!testo) return; $('suonaTesto').value = testo; $('suonaLista').innerHTML = ''; this.dice('Cerco…');
+    const r = await this.cerca(testo);
+    if (r.sicuro && r.l[0]) { this.vai(r.l[0], true); return; }
+    if (!r.l.length) { this.dice(`Non ho trovato «${testo}».`); this.bottoni([], testo); return; }
+    this.dice('Quale di questi?'); this.bottoni(r.l, testo);
+  },
+  bottoni(l, testo) {
+    const puo = Prove.attivo() && Repo.get().token;
+    $('suonaLista').innerHTML = l.map(x => `<button class="btn voce" data-id="${esc(x.id)}"><span>${esc(x.titolo)}</span><span class="small mute">${esc(x.sotto)}</span></button>`).join('') + (puo ? `<button class="btn" id="suonaManca">Non c'è: chiedi a Claude di trovarlo</button>` : '');
+    $('suonaLista').querySelectorAll('[data-id]').forEach((b, i) => b.onclick = () => this.vai(l[i], true));
+    if (puo) $('suonaManca').onclick = () => this.manca(testo);
+  },
+  async manca(testo) {
+    const cfg = Repo.get(), t = new Date().toISOString(); $('suonaLista').innerHTML = '';
+    try { await Prove.privato(cfg); await Prove.metti(cfg, `richieste/${t.slice(0, 19).replace(/[:T]/g, '-')}.json`, await Prove.b64(new Blob([JSON.stringify({ quando: t, testo })])), 'Richiesta spartito'); this.dice(`Segnato: «${testo}». Lo cerca Claude.`); }
+    catch (e) { this.dice('Non riesco a segnarlo: ' + (e.message || e)); }
+  },
+  async vai(x, parti) {
+    const giro = ++this.giro; this.ferma(); $('suonaLista').innerHTML = ''; this.dice('Apro ' + (x.titolo || 'lo spartito') + '…');
+    try { if (Live.on) Live.stop(true); if (x.id.startsWith('lib-')) await Lib.prendi(x.id); } catch (e) { this.dice('Non riesco ad aprirlo: ' + (e.message || e)); return; }
+    if (giro !== this.giro) return;
+    Studio.preset = null; location.hash = '#brano-' + x.id; this.dice('');
+    if (!parti || inClaude()) return;
+    // aspetto che lo spartito sia disegnato, poi si parte: il cursore segue te
+    for (let i = 0; i < 100; i++) { await new Promise(r => setTimeout(r, 150)); if (giro !== this.giro || location.hash !== '#brano-' + x.id) return; if (Studio.id === x.id && Studio.score && !$('score').querySelector('.msg') && $('score').children.length) break; if (i === 99) return; }
+    await new Promise(r => setTimeout(r, 400)); if (giro !== this.giro || Live.on || location.hash !== '#brano-' + x.id) return;
+    $('liveMode').value = 'aspetta'; Live.start();
+  },
+  ferma() { const r = this.rec; this.rec = null; if (r) { try { r.abort(); } catch {} } $('suonaMic').textContent = 'Dimmelo a voce'; $('suonaMic').classList.remove('on'); },
+  ascolta() {
+    if (this.rec) { this.ferma(); this.dice(''); return; }
+    const R = window.SpeechRecognition || window.webkitSpeechRecognition; $('suonaLista').innerHTML = '';
+    if (!R) { this.dice('Questo browser non capisce la voce: scrivilo qui sotto.'); $('suonaTesto').focus(); return; }
+    Audio.stop && Audio.stop(); const r = this.rec = new R(); r.lang = 'it-IT'; r.interimResults = true; r.maxAlternatives = 3; let fin = null, alt = [];
+    r.onresult = e => { const z = e.results[e.results.length - 1]; $('suonaTesto').value = z[0].transcript; if (z.isFinal) { fin = z[0].transcript; alt = Array.from(z, a => a.transcript); } };
+    r.onerror = e => { if (this.rec !== r) return; this.dice(e.error === 'not-allowed' || e.error === 'service-not-allowed' ? 'Il microfono non è permesso: controlla il browser, oppure scrivi.' : e.error === 'network' ? 'Per capire la voce serve la rete: scrivilo qui sotto.' : 'Non ho sentito: riprova o scrivi.'); fin = null; };
+    // si cerca solo a microfono liberato, così l'ascolto della chitarra lo trova pronto
+    r.onend = async () => { if (this.rec !== r) return; this.ferma(); if (!fin) { if (!$('suonaDice').textContent.startsWith('Non ') && !/permesso|rete/.test($('suonaDice').textContent)) this.dice('Non ho sentito: riprova o scrivi.'); return; } for (const t of alt) { const c = await this.cerca(t); if (c.sicuro) { this.chiedi(t); return; } } this.chiedi(fin); };
+    $('suonaMic').textContent = 'Ti ascolto…'; $('suonaMic').classList.add('on'); this.dice('Di\' il titolo, l\'autore o «qualcosa di facile».'); try { r.start(); } catch { this.ferma(); }
+  }
+};
+$('suonaMic').onclick = () => Suona.ascolta();
+$('suonaForm').onsubmit = e => { e.preventDefault(); $('suonaTesto').blur(); Suona.ferma(); Suona.chiedi($('suonaTesto').value); };
+$('suonaTop').onclick = () => { location.hash = '#oggi'; setTimeout(() => { scrollTo(0, 0); if (!Suona.rec) Suona.ascolta(); }, 50); };
+document.querySelectorAll('[data-chiedi]').forEach(b => b.onclick = () => Suona.chiedi(b.dataset.chiedi));
+
 /* ---------------- Avvio ---------------- */
 function statusText() { return Store.mode === 'claude' ? 'Archivio: claude.ai' : 'Archivio: questo dispositivo'; }
 (async () => {
@@ -1810,5 +1916,5 @@ function statusText() { return Store.mode === 'claude' ? 'Archivio: claude.ai' :
   if ('serviceWorker' in navigator && !inClaude() && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
 addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') Studio.savePractice(); else if (Live.on) Live.wakeOn(); });
-window.__Live = Live; window.__Audio = Audio; window.__Lezione = Lezione; window.__Studio = Studio; window.__Prove = Prove; window.__Nota = Nota;
+window.__Live = Live; window.__Audio = Audio; window.__Lezione = Lezione; window.__Studio = Studio; window.__Prove = Prove; window.__Nota = Nota; window.__Suona = Suona; window.__Lib = Lib;
 }

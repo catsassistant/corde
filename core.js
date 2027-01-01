@@ -720,6 +720,27 @@ function exercises() {
     for (const s of [1, 2, 3]) for (let r = 0; r < 2; r++) { seq.push({ notes: [sf(s, 0, '0')], dur: 0.5 }); seq.push({ notes: [sf(s, 2, '2')], dur: 0.5 }); seq.push({ notes: [sf(s, 2, '2')], dur: 0.5 }); seq.push({ notes: [sf(s, 0, '0')], dur: 0.5 }); }
     list.push({ id: 'es-legati', titolo: 'Legati 0-2 e 2-0', livello: 2, scopo: 'Legato ascendente: il dito cade come un martelletto. Discendente: il dito tira la corda verso il basso.', tempo: 56, xml: xmlFromSeq('Legati 0-2 e 2-0', seq, { tempo: 56 }) });
   }
+  // 8+. Scale in prima posizione, arpeggi, cambi: generati, una diteggiatura sola e semplice (un dito per tasto)
+  {
+    const SU = { 'Sol maggiore': [[43, 45, 47, 48, 50, 52, 54, 55, 57, 59, 60, 62, 64, 66, 67], 1, 1], 'Re maggiore': [[50, 52, 54, 55, 57, 59, 61, 62, 64, 66, 67], 2, 1], 'La minore naturale': [[45, 47, 48, 50, 52, 53, 55, 57, 59, 60, 62, 64, 65, 67, 69], 0, 1], 'Mi minore naturale': [[40, 42, 43, 45, 47, 48, 50, 52, 54, 55, 57, 59, 60, 62, 64, 66, 67], 1, 1], 'Fa maggiore': [[41, 43, 45, 46, 48, 50, 52, 53, 55, 57, 58, 60, 62, 64, 65], -1, 2], 'La maggiore': [[45, 47, 49, 50, 52, 54, 56, 57, 59, 61, 62, 64, 66, 68, 69], 3, 2], 'Mi maggiore': [[40, 42, 44, 45, 47, 49, 51, 52, 54, 56, 57, 59, 61, 63, 64, 66, 68], 4, 2] };
+    const dove = m => { for (let s = 1; s <= 6; s++) { const f = m - TUNING[s - 1]; if (f >= 0 && f <= 4) return sf(s, f); } return sf(1, m - 64, '4'); };
+    for (const [nome, [su, diesis, liv]] of Object.entries(SU)) {
+      const seq = su.concat(su.slice(0, -1).reverse()).map(m => ({ notes: [dove(m)], dur: 1 })); while (seq.length % 4) seq.push({ notes: [dove(su[0])], dur: 1 });
+      list.push({ id: 'es-scala-' + nome.toLowerCase().replace(/ /g, '-'), titolo: 'Scala di ' + nome, livello: liv, scopo: 'In prima posizione, con le corde a vuoto. Alterna indice e medio senza mai ripetere lo stesso dito.', tempo: 60, xml: xmlFromSeq('Scala di ' + nome, seq, { tempo: 60, fifths: diesis }) });
+    }
+  }
+  {
+    // disegni sugli stessi quattro accordi: 0 = basso, 1 = terza corda, 2 = seconda, 3 = prima
+    const DIS = [['p-m-i-a', [0, 2, 1, 3], 2], ['p-a-m-i', [0, 3, 2, 1], 2], ['p-i-m-i', [0, 1, 2, 1], 1], ['p-i-m-i-a-i-m-i', [0, 1, 2, 1, 3, 1, 2, 1], 2], ['p-a-i-m', [0, 3, 1, 2], 2]];
+    for (const [nome, d, liv] of DIS) {
+      const seq = []; for (const c of chords) for (let k = 0; k < 8; k++) { const x = d[k % d.length]; seq.push({ notes: [x ? c.u[x - 1] : c.b], dur: .5 }); }
+      list.push({ id: 'es-arpeggio-' + nome.replace(/-/g, ''), titolo: 'Arpeggio ' + nome, livello: liv, scopo: 'Do, La minore, Re minore, Sol7. Prepara la mano sinistra prima del basso, la destra resta ferma.', tempo: 56, xml: xmlFromSeq('Arpeggio ' + nome, seq, { tempo: 56 }) });
+    }
+    const pl = []; for (const c of chords) { pl.push({ notes: [c.b], dur: 1 }); for (let k = 0; k < 3; k++) pl.push({ notes: c.u.slice(), dur: 1 }); }
+    list.push({ id: 'es-basso-accordo', titolo: 'Basso e accordo', livello: 2, scopo: 'Il pollice suona il basso, poi i-m-a insieme: le tre note devono partire nello stesso istante.', tempo: 60, xml: xmlFromSeq('Basso e accordo', pl, { tempo: 60 }) });
+    const ca = []; for (let r = 0; r < 2; r++) for (const c of chords) { ca.push({ notes: [c.b, ...c.u], dur: 2 }); ca.push({ notes: [c.b, ...c.u], dur: 2 }); }
+    list.push({ id: 'es-cambi', titolo: 'Cambi di accordo', livello: 2, scopo: 'Do, La minore, Re minore, Sol7 pieni: due volte ciascuno. Conta il cambio, non la velocità.', tempo: 50, xml: xmlFromSeq('Cambi di accordo', ca, { tempo: 50 }) });
+  }
   return list;
 }
 

@@ -98,6 +98,9 @@ td,th{text-align:left;padding:8px;border-bottom:1px solid var(--line);font-size:
 dialog{border:0;border-radius:18px;padding:20px;background:var(--paper);color:var(--ink);max-width:min(520px,92vw)}
 dialog::backdrop{background:#0008}
 body:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
+@media(max-width:560px){#status{display:none}#suonaTop{margin-left:auto}}
+#suonaBox{margin-bottom:20px;display:grid;gap:12px}#suonaBox h2,#suonaBox p{margin:0}#suonaMic{min-height:72px;font-size:20px}#suonaMic.on{animation:pulsa 1.2s ease-in-out infinite}@keyframes pulsa{50%{opacity:.6}}@media(prefers-reduced-motion:reduce){#suonaMic.on{animation:none}}
+#suonaForm{flex-wrap:nowrap}#suonaForm input{flex:1;min-width:0}#suonaLista,#listaLib{display:grid;gap:8px}#suonaDice:empty,#suonaLista:empty{display:none}.voce{justify-content:space-between;text-align:left;width:100%}
 #notaBox{position:fixed;left:12px;right:12px;bottom:max(12px,env(safe-area-inset-bottom));max-width:480px;margin:auto;z-index:8;box-shadow:0 10px 34px #0006}
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--wood);color:#f6e8cc;padding:10px 18px;border-radius:12px;z-index:9;max-width:90vw}
 .avviso{margin-top:10px;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,var(--bad) 14%,var(--paper));border:1.5px solid var(--bad);font-size:15px}
@@ -115,6 +118,7 @@ body:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
   <div class="top">
     <div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18" fill="#4a2a1d"/><circle cx="20" cy="20" r="14" fill="none" stroke="#d4a84b" stroke-width="2.5" stroke-dasharray="3 2"/><circle cx="20" cy="20" r="10" fill="#120a07"/><g stroke="#e9d7b6" stroke-width=".9"><path d="M14 2v36M16.4 2v36M18.8 2v36M21.2 2v36M23.6 2v36M26 2v36"/></g></svg>Corde</div>
     <span class="status" id="status">Avvio…</span>
+    <button class="btn brass" id="suonaTop" type="button">Suona</button>
   </div>
   <nav id="nav">
     <a href="#oggi">Oggi</a><a href="#brani">Brani</a><a href="#esercizi">Esercizi</a><a href="#diario">Diario</a>
@@ -123,6 +127,15 @@ body:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
 <main>
   <!-- OGGI -->
   <section class="view" id="v-oggi">
+    <div class="card" id="suonaBox">
+      <h2>Cosa vuoi suonare?</h2>
+      <button class="btn brass" id="suonaMic" type="button">Dimmelo a voce</button>
+      <form id="suonaForm" class="row"><input type="text" id="suonaTesto" placeholder="oppure scrivilo: Per Elisa, Sor, scala di Sol…" aria-label="Cosa vuoi suonare" autocomplete="off"><button class="btn main">Suona</button></form>
+      <div class="row small"><button class="btn" type="button" data-chiedi="riprendi l'ultimo">L'ultimo</button><button class="btn" type="button" data-chiedi="qualcosa di facile">Qualcosa di facile</button><button class="btn" type="button" data-chiedi="un esercizio">Un esercizio</button></div>
+      <p class="small" id="suonaDice" role="status" aria-live="polite"></p>
+      <div id="suonaLista"></div>
+      <p class="small mute">La voce del titolo la trascrive il browser (su Chrome passa da Google). L'ascolto della chitarra resta sul telefono.</p>
+    </div>
     <div class="hero">
       <div>
         <p class="mute" id="oggiData"></p>
@@ -163,6 +176,10 @@ body:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
     <h2 style="margin-top:4px">Pronti da suonare</h2>
     <p class="mute small">Pubblico dominio, arrangiamenti semplici in prima posizione, con spartito e tablatura.</p>
     <div class="grid" id="listaPronti"></div>
+    <h2>Libreria di studi</h2>
+    <p class="mute small">205 studi e pezzi liberi di Sor, Giuliani, Carcassi, Aguado e altri, dal <a href="https://www.mutopiaproject.org" target="_blank" rel="noopener">Mutopia Project</a> (<a href="libreria/LEGGIMI.md" target="_blank">crediti</a>). Livello e diteggiatura sono stimati da un programma: se una posizione è scomoda, cambiala.</p>
+    <label class="f">Difficoltà<select id="libLiv"><option value="1">1 · primi passi</option><option value="2">2 · facile</option><option value="3">3 · media</option><option value="4">4 · impegnativa</option><option value="5">5 · difficile</option></select></label>
+    <div id="listaLib" style="margin-top:12px"></div>
     <h2>I tuoi spartiti</h2>
     <p class="mute">Metodo (Carulli, Aguado…) e repertorio. Carica spartiti in MusicXML (.musicxml, .xml, .mxl) o MIDI (.mid). Un PDF va prima convertito: vedi sotto.</p>
     <div class="drop" id="drop">
@@ -336,7 +353,7 @@ body:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
   </form>
 </dialog>
 
-<script src="core.js"></script>
+<script src="core.js?v=20270101a"></script>
 <script src="https://cdn.jsdelivr.net/npm/opensheetmusicdisplay@2.3.1/build/opensheetmusicdisplay.min.js"></script>
 <div id="notaBox" class="card hide" role="region" aria-label="Nota vocale sulla prova">
   <h3 id="notaTit" aria-live="polite">Com'è andata?</h3>
@@ -344,7 +361,7 @@ body:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
   <div class="row"><button class="btn brass" id="notaVai">Racconta</button><button class="btn" id="notaNo">Non ora</button></div>
 </div>
 <script src="orecchio7.js?v=1"></script>
-<script src="app.js?v=20261231d"></script>
+<script src="app.js?v=20270101a"></script>
 <script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
 </body>
 </html>
