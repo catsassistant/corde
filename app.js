@@ -1202,6 +1202,7 @@ $('taraImp').onclick = () => { Studio.dopo = 'tara'; location.hash = '#brano-es-
 $('liveBtn').onclick = () => Barra.premi();
 try { $('liveSenzaCapo').checked = localStorage.getItem('corde-senzacapo') === '1'; } catch {}
 $('liveSenzaCapo').onchange = () => { try { localStorage.setItem('corde-senzacapo', $('liveSenzaCapo').checked ? '1' : '0'); } catch {} };
+try { if (!localStorage.getItem('corde-nove')) { localStorage.setItem('corde-nove', '1'); localStorage.setItem('corde-ascolta', '9'); } } catch {} // la prima volta si parte dalla nuova; poi vale la tua scelta
 try { $('liveCreatura').value = CREATURE[localStorage.getItem('corde-ascolta')] ? localStorage.getItem('corde-ascolta') : '9'; } catch {}
 $('liveCreatura').onchange = () => { try { localStorage.setItem('corde-ascolta', $('liveCreatura').value); } catch {} };
 try { ['corde-nuovo', 'corde-creatura', 'corde-sens'].forEach(k => localStorage.removeItem(k)); } catch {} // scelte dell'ascolto vecchio
