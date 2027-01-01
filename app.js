@@ -101,7 +101,7 @@ async function loadScoreFile(id) {
 }
 
 /* ---------------- Dati in memoria ---------------- */
-const S = { brani: [], es: C.exercises(), pd: C.pieces(), sess: {}, loaded: false };
+const S = { brani: [], es: C.exercises(), pd: C.pieces(), gi: [], sess: {}, loaded: false };
 const monthKey = (d = dayStr()) => d.slice(0, 7);
 async function loadMonth(k) { if (!S.sess[k]) S.sess[k] = (await Store.get('sessioni/' + k)) || { voci: [], minuti: {} }; return S.sess[k]; }
 async function loadAll() {
@@ -111,30 +111,55 @@ async function loadAll() {
   S.loaded = true;
 }
 const brano = id => S.brani.find(b => b.id === id);
-const esercizio = id => S.es.find(e => e.id === id) || S.pd.find(e => e.id === id);
+const esercizio = id => S.es.find(e => e.id === id) || S.pd.find(e => e.id === id) || S.gi.find(e => e.id === id);
 function allSessions() { return Object.values(S.sess).flatMap(m => m.voci || []).sort((a, b) => b.quando.localeCompare(a.quando)); }
 function minutesOn(day) { const m = S.sess[monthKey(day)]; return (m && m.minuti && m.minuti[day]) || 0; }
 
 /* ---------------- Navigazione ---------------- */
+// 3 schede in basso (Suona, Brani, Esercizi), Progressi in alto a destra; "#brani/st=studio" apre il catalogo già filtrato
 const views = ['oggi', 'brani', 'esercizi', 'diario', 'studio'];
+const TITOLI = { oggi: 'Suona', brani: 'Brani', esercizi: 'Esercizi', diario: 'Progressi', studio: 'In leggio' };
+function hashParams(h) { const i = h.indexOf('/'); const p = {}; if (i >= 0) for (const kv of h.slice(i + 1).split('&')) { const [k, v] = kv.split('='); if (k) p[decodeURIComponent(k)] = decodeURIComponent(v || ''); } return p; }
 function route() {
-  const h = (location.hash || '#oggi').slice(1);
-  let v = h.startsWith('brano-') ? 'studio' : (views.includes(h) ? h : 'oggi');
+  const h = (location.hash || '#oggi').slice(1), base = h.split('/')[0];
+  let v = h.startsWith('brano-') ? 'studio' : (views.includes(base) ? base : 'oggi');
   views.forEach(x => $('v-' + x).classList.toggle('on', x === v));
-  const tab = v === 'studio' ? (h.slice(6).startsWith('es-') ? 'esercizi' : 'brani') : v;
-  document.querySelectorAll('#nav a').forEach(a => { if (a.getAttribute('href') === '#' + tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
-  if (v !== 'studio') Studio.leave();
+  const tab = v === 'studio' ? (/^brano-(es|gi)-/.test(h) ? 'esercizi' : Studio.da || 'brani') : v;
+  document.querySelectorAll('#tabs a').forEach(a => { if (a.getAttribute('href') === '#' + tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  if (v === 'diario') $('progBtn').setAttribute('aria-current', 'page'); else $('progBtn').removeAttribute('aria-current');
+  $('vTitolo').textContent = TITOLI[v];
+  if (v !== 'studio') { Studio.leave(); Studio.da = v === 'oggi' ? 'oggi' : v === 'esercizi' ? 'esercizi' : 'brani'; }
   if (!S.loaded) return;
+  const p = hashParams(h);
   if (v === 'oggi') renderOggi();
-  if (v === 'brani') { renderBrani(); Lib.mostra(); }
-  if (v === 'esercizi') renderEsercizi();
+  if (v === 'brani') { Catalogo.filtri(p); renderBrani(); }
+  if (v === 'esercizi') { if (p.mano) Esercizi.mano = p.mano; renderEsercizi(); }
   if (v === 'diario') renderDiario();
   if (v === 'studio') Studio.open(h.slice(6));
+  aggiornaProg();
   window.scrollTo(0, 0);
 }
 addEventListener('hashchange', route);
 
-/* ---------------- Oggi: piano di studio ---------------- */
+/* ---------------- Stato di un pezzo: calcolato dalle prove, correggibile a mano ----------------
+   nuovo: mai suonato · bene: l'ultima prova ha >= 90% di note giuste ad almeno il 90% della velocità obiettivo
+   (o segnato "imparato"), e non è scaduto il ripasso · ripasso: era "bene" ma sono passati più di 21 giorni
+   o più di 3 giorni dalla data del ripasso · studio: tutto il resto. La correzione a mano vale fino alla prova dopo. */
+const STATI = { nuovo: 'Mai suonato', studio: 'In studio', bene: 'La suono bene', ripasso: 'Da ripassare' };
+function statoDi(d, target) {
+  d = d || {};
+  if (d.statoManuale && STATI[d.statoManuale]) return d.statoManuale;
+  if (!d.ultima) return d.stato === 'imparato' ? 'bene' : d.stato === 'in studio' ? 'studio' : 'nuovo';
+  const obi = target || d.bpmObiettivo || 0;
+  const raggiunto = d.stato === 'imparato' || (d.riusciteDiFila || 0) > 0 || (d.acc >= .9 && (!obi || (d.bpm || 0) >= obi * .9));
+  if (!raggiunto) return 'studio';
+  const oggi = dayStr();
+  return daysBetween(d.ultima, oggi) > 21 || (d.prossimo && daysBetween(d.prossimo, oggi) > 3) ? 'ripasso' : 'bene';
+}
+const badge = k => `<span class="st st-${k}">${STATI[k]}</span>`;
+
+/* ---------------- Suona (home): continua, scorciatoie, piano di oggi ---------------- */
+function ago(day) { if (!day) return 'mai suonato'; const n = daysBetween(day, dayStr()); return n <= 0 ? 'oggi' : n === 1 ? 'ieri' : `${n} giorni fa`; }
 function lastSessionOf(id) { return allSessions().find(s => s.brano === id); }
 function plan(durata) {
   const today = dayStr();
@@ -177,52 +202,107 @@ function streak() {
   while (minutesOn(d) || allSessions().some(s => s.quando.startsWith(d))) { n++; d = addDays(d, -1); }
   return n;
 }
-function renderOggi() {
-  const d = new Date();
-  $('oggiData').textContent = `${GIORNI[d.getDay()]} ${d.getDate()} ${MESI[d.getMonth()]}`;
-  const dur = +$('durata').value;
-  const steps = plan(dur);
-  $('oggiTitolo').textContent = steps.every(s => s.done) ? 'Fatto, per oggi' : `${dur} minuti di studio`;
+
+async function renderOggi() {
+  const last = allSessions()[0], lb = last && (brano(last.brano) || {});
+  $('contCard').classList.toggle('hide', !last);
+  if (last) {
+    $('contT').textContent = last.titolo;
+    $('contS').textContent = [pct(last.acc) + ' di note giuste', last.bpm ? last.bpm + ' bpm' : '', ago(last.giorno || last.quando.slice(0, 10))].filter(Boolean).join(' · ');
+    $('contCard').href = '#brano-' + last.brano;
+  }
+  const dur = +$('durata').value, steps = plan(dur), tutti = steps.every(s => s.done);
+  $('pianoVai').textContent = tutti ? 'Piano di oggi fatto: rivedilo' : `Piano di oggi, ${dur} minuti: comincia`;
+  const vaiStep = s => { if (s.link) { location.hash = s.link; return; } Studio.preset = { range: s.range || null, bpm: s.bpm || null }; location.hash = '#brano-' + s.id; };
+  $('pianoVai').onclick = () => { const s = steps.find(x => !x.done); if (s) vaiStep(s); else $('pianoDet').open = true; };
   $('steps').innerHTML = steps.map((s, i) => `<div class="step${s.done ? ' done' : ''}"><div class="min">${s.min}<small>min</small></div><div><div class="small mute">${esc(s.tipo)}${s.done ? ' · fatto' : ''}</div><h3>${esc(s.titolo)}</h3><div class="small">${esc(s.testo)}</div></div><button class="btn${i === steps.findIndex(x => !x.done) ? ' main' : ''}" data-step="${i}">${s.link ? 'Vai' : 'Inizia'}</button></div>`).join('');
-  $('steps').querySelectorAll('[data-step]').forEach(b => b.onclick = () => {
-    const s = steps[+b.dataset.step];
-    if (s.link) { location.hash = s.link; return; }
-    Studio.preset = { range: s.range || null, bpm: s.bpm || null };
-    location.hash = '#brano-' + s.id;
-  });
-  const week = Array.from({ length: 7 }, (_, i) => minutesOn(addDays(dayStr(), -i))).reduce((a, b) => a + b, 0);
-  const last = allSessions()[0];
-  $('oggiKpi').innerHTML = [
-    [streak(), 'giorni di fila'], [Math.round(week), 'minuti negli ultimi 7 giorni'],
-    [S.brani.filter(b => b.stato === 'in studio').length, 'brani in studio'],
-    [last ? pct(last.acc) : '–', last ? 'note giuste, ultima prova' : 'nessuna prova ancora']
-  ].map(([v, l]) => `<div class="kpi"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('');
-  $('artNote').textContent = last ? `ultima: ${last.titolo}` : '';
-  $('oggiNota').textContent = Store.mode === 'claude' ? 'I progressi sono salvati nel tuo archivio di claude.ai: Claude li può leggere per aggiornare la wiki.' : 'I progressi sono salvati su questo dispositivo.';
+  $('steps').querySelectorAll('[data-step]').forEach(b => b.onclick = () => vaiStep(steps[+b.dataset.step]));
+  // scorciatoie: ognuna apre la vista già filtrata, col conteggio
+  const cat = await Catalogo.tutti(), n = k => cat.filter(x => x.stato === k).length, film = cat.filter(x => x.genere === 'Film e giochi');
+  const gi = Giuliani.conta(), pl = (k, u, p) => `${k} ${k === 1 ? u : p}`;
+  const tiles = [
+    ['t-giallo', 'In studio', pl(n('studio'), 'brano', 'brani'), '#brani/st=studio'],
+    ['t-rosa', 'Da ripassare', pl(n('ripasso'), 'brano', 'brani'), '#brani/st=ripasso'],
+    ['t-verde', 'Mai suonati', pl(n('nuovo'), 'brano', 'brani'), '#brani/st=nuovo'],
+    ['t-lilla', 'Arpeggi Giuliani', gi.dati ? `${gi.bene} di 120 puliti` : '120 arpeggi', '#esercizi/mano=dx'],
+    ['', 'Mano sinistra', 'scale, legati, cambi', '#esercizi/mano=sx'],
+    ['', 'Film e giochi', film.length ? pl(film.length, 'brano', 'brani') : 'nessuno ancora', '#brani/gen=Film e giochi']];
+  $('tiles').innerHTML = tiles.map(([c, t, s, h]) => `<a class="tile ${c}" href="${esc(h)}"><b>${esc(t)}</b><span>${esc(s)}</span></a>`).join('');
 }
 $('durata').onchange = () => { try { localStorage.setItem('corde:durata', $('durata').value); } catch {} renderOggi(); };
 try { const v = localStorage.getItem('corde:durata'); if (v) $('durata').value = v; } catch {}
-
-/* ---------------- Brani ---------------- */
-function ago(day) { if (!day) return 'mai suonato'; const n = daysBetween(day, dayStr()); return n <= 0 ? 'oggi' : n === 1 ? 'ieri' : `${n} giorni fa`; }
-function renderBrani() {
-  $('listaPronti').innerHTML = S.pd.map(e => { const st = brano(e.id) || {}; return `<div class="card piece">
-    <div class="row" style="justify-content:space-between"><span class="pill">Pronto · livello ${e.livello}</span><span class="small mute">${esc(ago(st.ultima))}</span></div>
-    <h3>${esc(e.titolo)}</h3><div class="small mute">${esc(e.autore)}</div><p class="small">${esc(e.scopo)}</p>
-    <div class="small mute">${st.acc != null ? pct(st.acc) + ' note giuste · ' + (st.bpm || e.tempo) + ' bpm' : 'Spartito e tablatura · ' + e.tempo + ' bpm'}</div>
-    <div class="row"><a class="btn main" href="#brano-${e.id}">Apri</a></div></div>`; }).join('');
-  const f = $('filtro').value;
-  const list = S.brani.filter(b => !b.id.startsWith('es-') && !b.id.startsWith('pd-') && (f === 'tutti' || b.categoria === f))
-    .sort((a, b) => (a.categoria || '').localeCompare(b.categoria || '') || (a.ordine || 999) - (b.ordine || 999) || a.titolo.localeCompare(b.titolo));
-  $('listaBrani').innerHTML = list.length ? list.map(b => `<div class="card piece">
-      <div class="row" style="justify-content:space-between"><span class="pill">${esc(b.categoria === 'metodo' ? 'Metodo' + (b.ordine ? ' · n. ' + b.ordine : '') : b.categoria === 'libreria' ? 'Libreria' : 'Repertorio')}</span><span class="small mute">${esc(b.stato)}</span></div>
-      <h3>${esc(b.titolo)}</h3><div class="small mute">${esc(b.autore || '')}</div>
-      <div class="bar" title="note giuste nell'ultima prova"><i style="width:${Math.round((b.acc || 0) * 100)}%"></i></div>
-      <div class="small mute">${esc(ago(b.ultima))}${b.acc != null ? ' · ' + pct(b.acc) + ' note giuste' : ''}${b.bpm ? ' · ' + b.bpm + '/' + (b.bpmObiettivo || '–') + ' bpm' : ''}</div>
-      <div class="row"><a class="btn main" href="#brano-${esc(b.id)}">Apri</a></div></div>`).join('')
-    : `<div class="card"><h3>Ancora nessun brano</h3><p class="small mute">Carica il primo spartito qui sopra. Per i PDF del Carulli, dell'Aguado o dei brani che suonavi, mandali a Claude in chat: li converto io in MusicXML.</p></div>`;
+async function aggiornaProg() {
+  try { const cat = await Catalogo.tutti(); $('progN').textContent = cat.filter(x => x.stato === 'bene').length + Giuliani.conta().bene; } catch {}
 }
-$('filtro').onchange = renderBrani;
+
+/* ---------------- Brani: un solo catalogo (pronti + libreria + repo privato + caricati) ---------------- */
+const GENERI = ['Classica', 'Film e giochi', 'Pop e rock'];
+function genereDi(b) {
+  if (b.genere && GENERI.includes(b.genere)) return b.genere;
+  const t = ((b.titolo || '') + ' ' + (b.autore || '')).toLowerCase();
+  if (/zanarkand|final fantasy|uematsu|pirat|chi mai|cavatina|morricone|hisaishi|totoro|zelda|nuovo cinema|padrino|godfather|schindler|interstellar|amelie|harry potter|star wars|game of thrones/.test(t)) return 'Film e giochi';
+  if (b.categoria === 'metodo' || b.categoria === 'libreria' || /carulli|aguado|carcassi|\bsor\b|giuliani|tarrega|t[aá]rrega|bach|pachelbel|beethoven|mozart|vivaldi|villa-lobos|barrios|dowland|anonimo|canon/.test(t)) return 'Classica';
+  return b.origine === 'repo' || b.aggiunto ? 'Pop e rock' : 'Classica';
+}
+// difficoltà stimata dallo spartito, se non è scritta: tasto più alto, note per battito, note insieme
+function stimaLivello(sc) {
+  const ns = sc.notes; if (!ns.length) return 1;
+  const maxF = Math.max(0, ...ns.map(n => n.fret >= 0 ? n.fret : 0)), q = Math.max(1, ns[ns.length - 1].startQ);
+  const on = new Map(); for (const n of ns) on.set(Math.round(n.startQ * 48), (on.get(Math.round(n.startQ * 48)) || 0) + 1);
+  const dens = ns.length / q, insieme = [...on.values()].filter(v => v > 1).length / on.size;
+  return Math.max(1, Math.min(5, 1 + (maxF > 4) + (maxF > 8) + (dens > 2.2) + (insieme > .35 && dens > 1.5)));
+}
+const Catalogo = {
+  st: 'tutti', gen: '', lv: 0, q: '', quanti: 40,
+  filtri(p) { if (p && Object.keys(p).length) { this.st = p.st || 'tutti'; this.gen = p.gen || ''; this.lv = +p.lv || 0; this.q = p.q || ''; this.quanti = 40; $('bq').value = this.q; } },
+  async tutti() {
+    let lib = []; try { lib = await Lib.carica(); } catch {}
+    const out = [], visti = new Set(), metti = x => { if (visti.has(x.id)) return; visti.add(x.id); const d = brano(x.id) || {}; out.push({ ...x, d, stato: statoDi(d, x.target), ultima: d.ultima || '' }); };
+    for (const e of S.pd) metti({ id: e.id, titolo: e.titolo, autore: e.autore, genere: 'Classica', livello: e.livello, fonte: 'Pronto', target: e.tempo + 20 });
+    for (const b of S.brani) if (!/^(es|pd|gi|lib)-/.test(b.id)) metti({ id: b.id, titolo: b.titolo, autore: b.autore || '', genere: genereDi(b), livello: +b.livello || null, fonte: b.origine === 'repo' ? 'Repo privato' : b.categoria === 'metodo' ? 'Metodo' : 'Caricato', target: b.bpmObiettivo });
+    for (const e of lib) metti({ id: e.id, titolo: e.titolo, autore: e.autore, genere: 'Classica', livello: e.livello, fonte: 'Libreria', target: e.tempo + 20, arp: e.arp });
+    return out;
+  }
+};
+function chipsHtml(box, opts, cur, onPick) {
+  $(box).innerHTML = opts.map(([k, l]) => `<button type="button" class="chip" aria-pressed="${String(k) === String(cur)}" data-k="${esc(k)}">${esc(l)}</button>`).join('');
+  $(box).querySelectorAll('[data-k]').forEach(b => b.onclick = () => onPick(b.dataset.k));
+}
+function itemHtml(x) {
+  const sub = [x.autore, x.livello ? 'difficoltà ' + x.livello : '', x.fonte !== 'Libreria' && x.fonte !== 'Pronto' ? x.fonte : '', x.ultima ? ago(x.ultima) : ''].filter(Boolean).join(' · ');
+  return `<button type="button" class="item" data-id="${esc(x.id)}"><span><b>${esc(x.titolo)}</b><br><span class="s">${esc(sub)}</span></span>${badge(x.stato)}</button>`;
+}
+async function renderBrani() {
+  const C_ = Catalogo, rifai = () => { C_.quanti = 40; renderBrani(); };
+  chipsHtml('bSt', [['tutti', 'Tutti'], ['nuovo', 'Mai suonati'], ['studio', 'In studio'], ['bene', 'Li suono bene'], ['ripasso', 'Da ripassare']], C_.st, k => { C_.st = k; rifai(); });
+  chipsHtml('bGen', [['', 'Ogni genere'], ...GENERI.map(g => [g, g])], C_.gen, k => { C_.gen = k; rifai(); });
+  chipsHtml('bLiv', [[0, 'Tutte'], [1, '1'], [2, '2'], [3, '3'], [4, '4'], [5, '5']], C_.lv, k => { C_.lv = +k; rifai(); });
+  $('bLiv').insertAdjacentHTML('afterbegin', '<span class="lab">Difficoltà</span>');
+  const cat = await C_.tutti(), q = Suona.parole(C_.q).join(' ');
+  const L = cat.filter(x => (C_.st === 'tutti' || x.stato === C_.st) && (!C_.gen || x.genere === C_.gen) && (!C_.lv || x.livello === C_.lv) && (!q || Suona.parole(x.titolo + ' ' + x.autore).join(' ').includes(q)));
+  L.sort((a, b) => b.ultima.localeCompare(a.ultima) || (a.livello || 9) - (b.livello || 9) || a.titolo.localeCompare(b.titolo, 'it'));
+  $('bCount').textContent = `${L.length} di ${cat.length}`;
+  const box = $('bList'), piu = $('bPiu'); piu.innerHTML = '';
+  if (!L.length) box.innerHTML = `<div class="card"><h3>Niente qui</h3><p class="small mute">${cat.length ? 'Prova a togliere un filtro o a cercare un\'altra parola.' : 'Carica il primo spartito qui sotto.'}</p></div>`;
+  else if (L.length > 40 && !q) {
+    // tanti pezzi: sezioni richiudibili per autore (i suonati di recente restano in cima, fuori dalle sezioni)
+    const recenti = L.filter(x => x.ultima).slice(0, 6), resto = L.filter(x => !recenti.includes(x)), per = new Map();
+    for (const x of resto) { const a = (x.autore || 'Senza autore').replace(/\s*\(.*\)$/, ''); if (!per.has(a)) per.set(a, []); per.get(a).push(x); }
+    const gruppi = [...per.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0], 'it'));
+    box.innerHTML = (recenti.length ? `<h3 class="small mute" style="margin:4px 0 0">Suonati di recente</h3>${recenti.map(itemHtml).join('')}` : '')
+      + gruppi.map(([a, l]) => `<details class="grp"><summary>${esc(a)} <span class="cnt">${l.length}</span></summary><div class="lista">${l.sort((x, y) => (x.livello || 9) - (y.livello || 9) || x.titolo.localeCompare(y.titolo, 'it')).map(itemHtml).join('')}</div></details>`).join('');
+  } else {
+    box.innerHTML = L.slice(0, C_.quanti).map(itemHtml).join('');
+    if (L.length > C_.quanti) { piu.innerHTML = `<button class="btn" type="button">Mostra altri ${Math.min(40, L.length - C_.quanti)}</button>`; piu.firstChild.onclick = () => { C_.quanti += 40; renderBrani(); }; }
+  }
+  box.onclick = e => { const b = e.target.closest('[data-id]'); if (b) apri(b.dataset.id); };
+}
+// tocco su un pezzo = subito il leggio (la libreria la prima volta scarica lo spartito)
+function apri(id) { if (id.startsWith('lib-') && !brano(id)) Suona.vai({ id }, false); else location.hash = '#brano-' + id; }
+// la scheda Brani riparte dal catalogo intero; "Indietro" dal leggio invece tiene i filtri
+document.querySelector('#tabs a[href="#brani"]').addEventListener('click', () => { Object.assign(Catalogo, { st: 'tutti', gen: '', lv: 0, q: '', quanti: 40 }); $('bq').value = ''; });
+let bqT = null;
+$('bq').oninput = () => { clearTimeout(bqT); bqT = setTimeout(() => { Catalogo.q = $('bq').value; Catalogo.quanti = 40; renderBrani(); }, 150); };
 const drop = $('drop');
 ['dragover', 'dragenter'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('over'); }));
 ['dragleave', 'drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('over'); }));
@@ -253,7 +333,7 @@ async function importFiles(files) {
       const num = (base.match(/\d+/) || [])[0];
       const id = 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
       await saveScoreFile(id, r.kind, r.text);
-      const doc = { titolo, autore, categoria: metodo ? 'metodo' : 'repertorio', ordine: metodo && num ? +num : null, stato: 'da iniziare', bpmObiettivo: Math.round(r.score.tempo) || 72, tipo: r.kind, aggiunto: dayStr(), battute: null, note: r.score.notes.length, misure: r.score.measures.length };
+      const doc = { titolo, autore, categoria: metodo ? 'metodo' : 'repertorio', ordine: metodo && num ? +num : null, stato: 'da iniziare', bpmObiettivo: Math.round(r.score.tempo) || 72, tipo: r.kind, aggiunto: dayStr(), battute: null, note: r.score.notes.length, misure: r.score.measures.length, livello: stimaLivello(r.score) };
       await Store.set('brani/' + id, doc);
       S.brani.push({ id, ...doc });
       toast(`Aggiunto: ${titolo} (${r.score.notes.length} note, ${r.score.measures.length} battute)`);
@@ -262,14 +342,36 @@ async function importFiles(files) {
   setStatus(statusText()); renderBrani();
 }
 
-/* ---------------- Esercizi + accordatura ---------------- */
-function renderEsercizi() {
-  $('listaEs').innerHTML = S.es.map(e => { const st = brano(e.id) || {}; return `<div class="card piece">
-    <div class="row" style="justify-content:space-between"><span class="pill">Livello ${e.livello}</span><span class="small mute">${esc(ago(st.ultima))}</span></div>
-    <h3>${esc(e.titolo)}</h3><p class="small">${esc(e.scopo)}</p>
-    <div class="small mute">${st.acc != null ? pct(st.acc) + ' note giuste · ' + (st.bpm || e.tempo) + ' bpm' : 'Parti da ' + e.tempo + ' bpm'}</div>
-    <div class="row"><a class="btn main" href="#brano-${e.id}">Suona</a></div></div>`; }).join('');
+/* ---------------- Esercizi: mano destra (Giuliani 120), mano sinistra, insieme ---------------- */
+const Giuliani = {
+  dati: null, fonte: '', pr: null,
+  carica() { return this.pr || (this.pr = fetch('libreria/giuliani120.json').then(r => { if (!r.ok) throw new Error('arpeggi non raggiungibili'); return r.json(); })
+    .then(d => { this.fonte = d.fonte || ''; this.dati = d.studi.map(st => C.giuliani(st, '')); S.gi = this.dati; return this.dati; }).catch(e => { this.pr = null; throw e; })); },
+  conta() { let bene = 0, studio = 0; for (let n = 1; n <= 120; n++) { const k = statoDi(brano('gi-' + String(n).padStart(3, '0'))); if (k === 'bene') bene++; else if (k !== 'nuovo') studio++; } return { dati: !!this.dati, bene, studio }; }
+};
+const ES_MANO = id => /^es-(vuote|arpeggio)/.test(id) ? 'dx' : /^es-(scala|cromatico|legati)/.test(id) ? 'sx' : 'ins';
+const Esercizi = { mano: 'dx', gruppo: 0 };
+function esItem(e) { const d = brano(e.id) || {}, k = statoDi(d, e.tempo + 20); const sub = [`livello ${e.livello}`, d.acc != null ? pct(d.acc) + ' note giuste · ' + (d.bpm || e.tempo) + ' bpm' : 'parti da ' + e.tempo + ' bpm', d.ultima ? ago(d.ultima) : ''].filter(Boolean).join(' · ');
+  return `<a class="item" href="#brano-${esc(e.id)}"><span><b>${esc(e.titolo)}</b><br><span class="s">${esc(e.scopo)}</span><br><span class="s">${esc(sub)}</span></span>${badge(k)}</a>`; }
+async function renderEsercizi() {
+  const m = Esercizi.mano;
+  $('eMani').querySelectorAll('[data-mano]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mano === m)));
+  $('eDx').classList.toggle('hide', m !== 'dx'); $('eSx').classList.toggle('hide', m !== 'sx'); $('eIns').classList.toggle('hide', m !== 'ins');
+  $('eDxL').innerHTML = S.es.filter(e => ES_MANO(e.id) === 'dx').map(esItem).join('');
+  $('eSxL').innerHTML = S.es.filter(e => ES_MANO(e.id) === 'sx').map(esItem).join('')
+    + `<button type="button" class="item" id="eCambi"><span><b>Cambi di posizione</b><br><span class="s">Dai brani che studi: si apre l'ultimo e parte l'allenamento dei cambi</span></span></button>`;
+  $('eInsL').innerHTML = S.es.filter(e => ES_MANO(e.id) === 'ins').map(esItem).join('');
+  $('eCambi').onclick = () => { const u = allSessions().find(s => !/^(es|gi)-/.test(s.brano)); if (!u) { toast('Prima suona un brano: i cambi si prendono da lì.'); return; } Studio.dopo = 'cambi'; location.hash = '#brano-' + u.brano; };
+  // griglia dei 120 arpeggi, a gruppi di 30, colorata per stato
+  chipsHtml('giRange', [0, 1, 2, 3].map(i => [i, `${i * 30 + 1}–${i * 30 + 30}`]), Esercizi.gruppo, k => { Esercizi.gruppo = +k; renderEsercizi(); });
+  let ok = true; try { await Giuliani.carica(); } catch { ok = false; }
+  const g = Esercizi.gruppo;
+  $('giGrid').innerHTML = Array.from({ length: 30 }, (_, j) => { const n = g * 30 + j + 1, id = 'gi-' + String(n).padStart(3, '0'), k = statoDi(brano(id)), e = ok && Giuliani.dati[n - 1];
+    return `<button type="button" class="${k}" data-gi="${id}" ${ok ? '' : 'disabled'} aria-label="Arpeggio ${n}, ${STATI[k]}${e ? ', livello ' + e.grado : ''}">${n}</button>`; }).join('');
+  $('giGrid').querySelectorAll('[data-gi]').forEach(b => b.onclick = () => { location.hash = '#brano-' + b.dataset.gi; });
+  $('giNota').textContent = (ok ? '' : 'Gli arpeggi non si sono caricati: riprova con la rete. ') + 'Bianco: nuovo · giallo chiaro: in studio · verde chiaro: pulito · bordo rosato: da ripassare.' + (Giuliani.fonte ? ' ' + Giuliani.fonte + '.' : '');
 }
+$('eMani').querySelectorAll('[data-mano]').forEach(b => b.onclick = () => { Esercizi.mano = b.dataset.mano; renderEsercizi(); });
 const STRINGS = [[6, 'Mi', 40], [5, 'La', 45], [4, 'Re', 50], [3, 'Sol', 55], [2, 'Si', 59], [1, 'Mi', 64]];
 $('corde').innerHTML = STRINGS.map(([n, nm, m]) => `<button class="btn" data-m="${m}">${n}ª ${nm}</button>`).join('');
 $('corde').querySelectorAll('button').forEach(b => b.onclick = () => Audio.note(+b.dataset.m));
@@ -300,9 +402,10 @@ const Studio = {
     if (this.id === id && this.score) { this.applyPreset(); return; }
     this.leave(); this.id = id; this.result = null; this.recBlob = null;
     $('risultati').classList.add('hide'); $('consiglioTxt').textContent = '';
+    if (id.startsWith('gi-')) { try { await Giuliani.carica(); } catch {} if (this.id !== id) return; }
     const ex = esercizio(id); this.fromEs = !!ex;
-    const isEs = id.startsWith('es-');
-    $('back').href = isEs ? '#esercizi' : '#brani'; $('back').textContent = isEs ? '← Tecnica' : '← Brani';
+    const isEs = /^(es|gi)-/.test(id);
+    $('back').href = isEs ? '#esercizi' : this.da === 'oggi' ? '#oggi' : '#brani'; $('back').textContent = '‹ ' + (isEs ? 'Esercizi' : this.da === 'oggi' ? 'Suona' : 'Brani');
     $('modifica').classList.toggle('hide', !!ex);
     this.item = ex ? { id, titolo: ex.titolo, autore: ex.autore || 'Esercizio', bpmObiettivo: ex.tempo + 20, ...(brano(id) || {}) } : brano(id);
     if (!this.item) { $('sTitolo').textContent = 'Brano non trovato'; $('score').innerHTML = '<div class="msg">Questo brano non c\'è più.</div>'; return; }
@@ -318,6 +421,7 @@ const Studio = {
       }
       if (this.id !== id) return;
       C.assignFrets(this.score.notes); this.xmlTab = null;
+      { const b = brano(id); if (b && !b.livello && !ex) { b.livello = stimaLivello(this.score); const d = { ...b }; delete d.id; Store.set('brani/' + id, d).catch(() => {}); } }
       { const cd = C.capoDa(this.score.notes); this.capo = this.item.capo != null ? +this.item.capo : cd.capo; this.reCalante = cd.reCalante;
         const acc = [this.capo ? `Capo al ${this.capo}° tasto` : '', this.reCalante ? 'Re calante (6ª corda in Re)' : ''].filter(Boolean).join(' · ');
         if (acc) $('sSotto').textContent = [$('sSotto').textContent, acc].filter(Boolean).join(' · '); }
@@ -333,6 +437,7 @@ const Studio = {
       await this.draw();
       this.applyPreset();
       if (this.item.ultimoRisultato) this.showStored(this.item.ultimoRisultato);
+      if (this.dopo) { const d = this.dopo; this.dopo = null; setTimeout(() => $(d === 'tara' ? 'taraBtn' : 'cambiBtn').click(), 300); }
     } catch (err) { $('score').innerHTML = `<div class="msg">Non riesco ad aprire lo spartito: ${esc(err.message || err)}</div>`; }
     this.tick();
   },
@@ -619,7 +724,7 @@ const Studio = {
     const doc = { ...old, titolo: it.titolo, autore: it.autore || '', categoria: old.categoria || (this.id.startsWith('es-') ? 'esercizio' : 'repertorio'), stato: old.stato === 'da iniziare' || !old.stato ? 'in studio' : old.stato,
       bpmObiettivo: it.bpmObiettivo, ultima: today, acc: +s.acc.toFixed(3), bpm: s.bpm || +$('bpm').value, battute, intervallo, prossimo: addDays(today, intervallo), riusciteDiFila: reached ? (old.riusciteDiFila || 0) + 1 : 0,
       ultimoRisultato: { summary: s, measures: res.measures, notes: res.notes.filter(n => n.status !== 'ok' || n.rhythm).map(n => ({ ref: n.ref, k: n.k, measure: n.measure, midi: n.midi, status: n.status, wrong: n.wrong, rhythm: n.rhythm || null, dev: n.dev })) } };
-    delete doc.id;
+    delete doc.id; delete doc.statoManuale;
     if (JSON.stringify(doc).length > 200000) doc.ultimoRisultato.notes = doc.ultimoRisultato.notes.slice(0, 300);
     await Store.set('brani/' + this.id, doc);
     const i = S.brani.findIndex(b => b.id === this.id); if (i >= 0) S.brani[i] = { id: this.id, ...doc }; else S.brani.push({ id: this.id, ...doc });
@@ -762,7 +867,7 @@ const Live = {
     try { if (this.rec && this.rec.state !== 'inactive') { const chunks = this.recChunks, info = { quando: new Date().toISOString(), brano: Studio.item && Studio.item.titolo, modo: this.mode, ascolto: this.nuovo ? CREATURA.nome : 'classico', senzaCapo: this.giu || 0, sens: this.sensName, calcoloMs: +(this.calc || 0).toFixed(2), rumore: Math.round(this.nfLev), taratura: Tara.get(), pos: this.pos, note: this.groups.length, attacchi: this.log };
       this.rec.onstop = () => { this.diag = { blob: new Blob(chunks, { type: this.rec.mimeType || 'audio/webm' }), info }; $('diagBtn').classList.remove('hide'); Prove.salva(this.diag); if (!silent && !Drill.on) Nota.offri(this.diag); }; this.rec.stop(); } } catch {}
     try { this.stream.getTracks().forEach(t => t.stop()); this.src.disconnect(); } catch {}
-    $('liveBtn').textContent = 'Suona dal vivo'; $('liveBtn').disabled = false; $('livePanel').classList.add('hide');
+    $('liveBtn').textContent = 'Suona, ti ascolto'; $('liveBtn').disabled = false; $('livePanel').classList.add('hide');
     try { Studio.osmd && Studio.osmd.cursor.hide(); } catch {}
     if (this.mode === 'tara') { if (!silent) this.taraFine(); return; }
     if (!silent && this.results.length) this.finish();
@@ -1380,6 +1485,7 @@ const Drill = {
 $('drillBtn').onclick = () => { if (Studio.result) Drill.start(Studio.result); };
 $('cambiBtn').onclick = () => Drill.startCambi();
 $('taraBtn').onclick = () => { Live.wantTara = true; Live.start(); };
+$('taraImp').onclick = () => { Studio.dopo = 'tara'; location.hash = '#brano-es-vuote'; };
 { const t = Tara.get(); if (t) $('taraInfo').textContent = `Tarata il ${new Date(t.data).toLocaleDateString('it-IT')}.`; }
 $('liveBtn').onclick = () => Live.start();
 try { $('liveSenzaCapo').checked = localStorage.getItem('corde-senzacapo') === '1'; } catch {}
@@ -1471,13 +1577,14 @@ $('fileAudio').onchange = e => { const f = e.target.files[0]; e.target.value = '
 $('ascoltaMe').onclick = async () => { if (!Studio.recBlob) return; try { const ab = await Audio.get().decodeAudioData(await Studio.recBlob.arrayBuffer()); const m = ab.getChannelData(0); Audio.play(new Float32Array(m), ab.sampleRate); } catch { toast('Non riesco a riprodurla'); } };
 $('modifica').onclick = () => {
   const b = brano(Studio.id); if (!b) return;
-  $('eTitolo').value = b.titolo || ''; $('eAutore').value = b.autore || ''; $('eCat').value = b.categoria || 'repertorio'; $('eOrdine').value = b.ordine || ''; $('eStato').value = b.stato || 'da iniziare'; $('eBpm').value = b.bpmObiettivo || 72;
+  $('eTitolo').value = b.titolo || ''; $('eAutore').value = b.autore || ''; $('eCat').value = b.categoria || 'repertorio'; $('eOrdine').value = b.ordine || ''; $('eStato').value = b.statoManuale || 'auto'; $('eGen').value = genereDi(b); $('eLiv').value = b.livello || ''; $('eBpm').value = b.bpmObiettivo || 72;
   $('dlg').showModal();
 };
 $('dlg').addEventListener('close', async () => {
   const v = $('dlg').returnValue, id = Studio.id, b = brano(id); if (!b) return;
   if (v === 'ok') {
-    const doc = { ...b, titolo: $('eTitolo').value.trim() || b.titolo, autore: $('eAutore').value.trim(), categoria: $('eCat').value, ordine: +$('eOrdine').value || null, stato: $('eStato').value, bpmObiettivo: +$('eBpm').value || b.bpmObiettivo };
+    const doc = { ...b, titolo: $('eTitolo').value.trim() || b.titolo, autore: $('eAutore').value.trim(), categoria: $('eCat').value, ordine: +$('eOrdine').value || null, genere: $('eGen').value, livello: +$('eLiv').value || null,
+      statoManuale: $('eStato').value === 'auto' ? null : $('eStato').value, stato: ({ nuovo: 'da iniziare', studio: 'in studio', bene: 'imparato' })[$('eStato').value] || b.stato, bpmObiettivo: +$('eBpm').value || b.bpmObiettivo };
     delete doc.id; await Store.set('brani/' + id, doc); Object.assign(b, doc); Studio.item = { ...Studio.item, ...doc };
     $('sTitolo').textContent = b.titolo; toast('Salvato');
   } else if (v === 'del') {
@@ -1518,6 +1625,7 @@ function renderDiario() {
   $('diarioKpi').innerHTML = [[Math.round(monthMin), `minuti a ${MESI[new Date().getMonth()]}`], [(month.voci || []).length, 'prove registrate nel mese'], [pct(avg), 'note giuste, media ultime 10'], [streak(), 'giorni di fila']]
     .map(([v, l]) => `<div class="kpi"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('');
   $('sessTab').tBodies[0].innerHTML = all.slice(0, 40).map(s => `<tr><td>${esc(s.quando.replace('T', ' '))}</td><td>${esc(s.titolo)}</td><td>${esc(s.battute)}</td><td>${pct(s.acc)}</td><td>${pct(s.ritmo)}</td><td>${s.bpm ? esc(s.bpm) + ' bpm' : '–'}</td></tr>`).join('');
+  $('archivio').textContent = (Store.mode === 'claude' ? 'I progressi sono salvati nel tuo archivio di claude.ai: Claude li può leggere per aggiornare la wiki.' : 'I progressi sono salvati su questo dispositivo.') + ' ' + $('status').textContent;
   $('diarioVuoto').textContent = all.length ? '' : 'Ancora nessuna prova: apri un brano o un esercizio, suona e registra. Il tempo passato nello studio si conta da solo.';
 }
 
@@ -1663,7 +1771,8 @@ const Repo = {
           const old = (await Store.get('brani/' + id)) || {};
           const doc = { ...old, titolo: e.titolo || r.score.title || e.file, autore: e.autore || r.score.composer || '', categoria: e.categoria === 'metodo' ? 'metodo' : 'repertorio', ordine: e.ordine ?? null,
             stato: old.stato || 'da iniziare', bpmObiettivo: e.bpm || old.bpmObiettivo || Math.round(r.score.tempo) || 72, tipo: r.kind, aggiunto: old.aggiunto || dayStr(), battute: old.battute || null,
-            note: r.score.notes.length, misure: r.score.measures.length, origine: 'repo', file: e.file, scopo: e.scopo || old.scopo || '', consigli: Array.isArray(e.consigli) ? e.consigli : (old.consigli || []), ...(e.capo != null ? { capo: +e.capo } : {}) };
+            note: r.score.notes.length, misure: r.score.measures.length, origine: 'repo', file: e.file, scopo: e.scopo || old.scopo || '', consigli: Array.isArray(e.consigli) ? e.consigli : (old.consigli || []), ...(e.capo != null ? { capo: +e.capo } : {}),
+            genere: GENERI.includes(e.genere) ? e.genere : old.genere || null, livello: +(e.livello || e.difficolta) || old.livello || stimaLivello(r.score) };
           await Store.set('brani/' + id, doc); n++;
         } catch (x) { err.push(`${(e && (e.titolo || e.file)) || '?'}: ${x.message || x}`); }
       }
@@ -1807,15 +1916,8 @@ const Lib = {
     await saveScoreFile(id, 'musicxml', t);
     const doc = { titolo: e.titolo, autore: e.autore, categoria: 'libreria', ordine: null, stato: 'da iniziare', bpm: null, bpmObiettivo: e.tempo + 20, tipo: 'musicxml', aggiunto: dayStr(), battute: null, note: sc.notes.length, misure: sc.measures.length, origine: 'libreria', capo: 0 };
     await Store.set('brani/' + id, doc); S.brani.push({ id, ...doc });
-  },
-  async mostra() {
-    const box = $('listaLib'); try { await this.carica(); } catch (e) { box.innerHTML = `<p class="small mute">${esc(e.message)}</p>`; return; }
-    const lv = +$('libLiv').value;
-    box.innerHTML = this.idx.filter(x => x.livello === lv).map(x => `<button class="btn voce" data-lib="${esc(x.id)}"><span>${esc(x.titolo)}</span><span class="small mute">${x.battute} battute${x.arp ? ' · arpeggio' : ''}</span></button>`).join('');
-    box.querySelectorAll('[data-lib]').forEach(b => b.onclick = () => Suona.vai({ id: b.dataset.lib }, false));
   }
 };
-$('libLiv').onchange = () => Lib.mostra();
 
 /* ---------------- "Cosa vuoi suonare?": a voce o scritto, e parte ---------------- */
 const Suona = {
@@ -1898,7 +2000,6 @@ const Suona = {
 };
 $('suonaMic').onclick = () => Suona.ascolta();
 $('suonaForm').onsubmit = e => { e.preventDefault(); $('suonaTesto').blur(); Suona.ferma(); Suona.chiedi($('suonaTesto').value); };
-$('suonaTop').onclick = () => { location.hash = '#oggi'; setTimeout(() => { scrollTo(0, 0); if (!Suona.rec) Suona.ascolta(); }, 50); };
 document.querySelectorAll('[data-chiedi]').forEach(b => b.onclick = () => Suona.chiedi(b.dataset.chiedi));
 
 /* ---------------- Avvio ---------------- */
@@ -1909,12 +2010,13 @@ function statusText() { return Store.mode === 'claude' ? 'Archivio: claude.ai' :
   try { await loadAll(); setStatus(statusText()); }
   catch (e) { setStatus('Archivio non raggiungibile'); S.loaded = true; }
   if (!inClaude()) $('recHint').textContent = 'Appoggia il telefono vicino alla chitarra e tocca Registra.';
-  else { $('recLive').classList.add('hide'); $('liveBox').classList.add('hide'); $('recSteps').classList.remove('hide'); $('loadAudioLab').classList.add('main'); $('recHint').textContent = 'In claude.ai il microfono è bloccato, quindi si registra col telefono.'; }
+  else { $('recLive').classList.add('hide'); $('liveBox').classList.add('hide'); $('liveBtn').classList.add('hide'); $('liveMode').classList.add('hide'); $('recSteps').classList.remove('hide'); $('loadAudioLab').classList.add('main'); $('recHint').textContent = 'In claude.ai il microfono è bloccato, quindi si registra col telefono.'; }
+  Giuliani.carica().then(() => { if (/^#(oggi|esercizi)?$|^#esercizi/.test(location.hash || '#')) route(); }).catch(() => {});
   route();
   try { Repo.init(); } catch (e) { console.warn('repo', e.message); }
   try { Prove.init(); } catch (e) { console.warn('prove', e.message); }
   if ('serviceWorker' in navigator && !inClaude() && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
 addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') Studio.savePractice(); else if (Live.on) Live.wakeOn(); });
-window.__Live = Live; window.__Audio = Audio; window.__Lezione = Lezione; window.__Studio = Studio; window.__Prove = Prove; window.__Nota = Nota; window.__Suona = Suona; window.__Lib = Lib;
+window.__Live = Live; window.__Audio = Audio; window.__Lezione = Lezione; window.__Studio = Studio; window.__Prove = Prove; window.__Nota = Nota; window.__Suona = Suona; window.__Lib = Lib; window.__Catalogo = Catalogo; window.__Giuliani = Giuliani; window.__statoDi = statoDi;
 }

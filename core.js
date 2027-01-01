@@ -631,19 +631,21 @@ function analyze(score, audio, sr, opts) {
 function xmlFromSeq(title, seq, opts) {
   // seq: [{notes:[{midi(suono reale),s,f,fing}], dur: in quarti}]. Pentagramma (chiave di violino 8vb) + tablatura allineata.
   opts = opts || {};
-  const beats = opts.beats || 4, bt = opts.beatType || 4, div = 12, mq = beats * 4 / bt, pick = opts.pickup || 0;
+  const beats = opts.beats || 4, bt = opts.beatType || 4, div = 24, mq = beats * 4 / bt, pick = opts.pickup || 0;
   const steps = ['C', 'C', 'D', 'D', 'E', 'F', 'F', 'G', 'G', 'A', 'A', 'B'];
   const sharp = [0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0];
   const pitch = m => { const pc = ((m % 12) + 12) % 12; return `<pitch><step>${steps[pc]}</step>${sharp[pc] ? '<alter>1</alter>' : ''}<octave>${Math.floor(m / 12) - 1}</octave></pitch>`; };
   const TYPES = [[4, 'whole', 0], [3, 'half', 1], [2, 'half', 0], [1.5, 'quarter', 1], [1, 'quarter', 0], [0.75, 'eighth', 1], [0.5, 'eighth', 0], [0.375, '16th', 1], [0.25, '16th', 0]];
   const ty = d => {
     if (Math.abs(d - 1 / 3) < 1e-6) return '<type>eighth</type><time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>';
+    if (Math.abs(d - 1 / 6) < 1e-6) return '<type>16th</type><time-modification><actual-notes>6</actual-notes><normal-notes>4</normal-notes></time-modification>';
+    if (Math.abs(d - 1 / 8) < 1e-6) return '<type>32nd</type>';
     const t = TYPES.find(x => Math.abs(x[0] - d) < 1e-6) || [d, 'quarter', 0]; return `<type>${t[1]}</type>${t[2] ? '<dot/>' : ''}`; };
   // dividi in battute
   const measures = []; let cur = [], q = 0, lim = pick || mq;
   for (const ev of seq) { cur.push(ev); q += ev.dur; if (q >= lim - 1e-4) { measures.push({ evs: cur, len: lim }); cur = []; q = 0; lim = mq; } }
   if (cur.length) measures.push({ evs: cur, len: q });
-  const noteXml = (ev, staff) => ev.notes.map((n, i) => `<note>${i ? '<chord/>' : ''}${pitch(n.midi)}<duration>${Math.round(ev.dur * div)}</duration><voice>${staff === 1 ? 1 : 5}</voice>${ty(ev.dur)}${staff === 1 ? '<stem>up</stem>' : ''}<staff>${staff}</staff><notations><technical>${staff === 1 && n.fing ? `<fingering>${n.fing}</fingering>` : ''}<string>${n.s}</string><fret>${n.f}</fret></technical></notations></note>`).join('');
+  const noteXml = (ev, staff) => ev.notes.map((n, i) => `<note>${i ? '<chord/>' : ''}${pitch(n.midi)}<duration>${Math.round(ev.dur * div)}</duration><voice>${staff === 1 ? 1 : 5}</voice>${ty(ev.dur)}${staff === 1 ? '<stem>up</stem>' : ''}<staff>${staff}</staff><notations><technical>${staff === 1 && n.fing ? `<fingering>${n.fing}</fingering>` : ''}${staff === 1 && n.pluck ? `<pluck>${n.pluck}</pluck>` : ''}<string>${n.s}</string><fret>${n.f}</fret></technical></notations></note>`).join('');
   let body = '';
   measures.forEach((m, i) => {
     body += `<measure number="${pick ? i : i + 1}"${pick && i === 0 ? ' implicit="yes"' : ''}>`;
@@ -877,7 +879,9 @@ function capoDa(notes) {
 }
 function addTab(xml, notes, DOMParserImpl) {
   const P = DOMParserImpl || root.DOMParser, doc = new P().parseFromString(xml, 'application/xml'), score = doc.documentElement;
-  if (!score || !/score-partwise/.test(score.localName) || /<sign>\s*TAB\s*<\/sign>/.test(xml)) return xml;
+  // ha già il rigo TAB (spartiti generati qui): sul pentagramma niente numeri romani, e le dita della mano destra (p i m a) si vedono sotto le note
+  if (/<sign>\s*TAB\s*<\/sign>/.test(xml)) return xml.replace(/<note>[\s\S]*?<\/note>/g, nt => /<staff>2<\/staff>/.test(nt) ? nt : nt.replace(/<string>\d+<\/string>|<fret>\d+<\/fret>/g, '').replace(/<pluck>(\w)<\/pluck>/g, '<fingering placement="below">$1</fingering>'));
+  if (!score || !/score-partwise/.test(score.localName)) return xml;
   const parts = kids(score, 'part'); if (!parts.length) return xml;
   const plist = kid(score, 'part-list'); let pid = parts[0].getAttribute('id');
   if (plist) for (const sp of kids(plist, 'score-part')) if (/guit|chitar/i.test(txt(sp, 'part-name', ''))) { pid = sp.getAttribute('id'); break; }
@@ -939,6 +943,26 @@ function addTab(xml, notes, DOMParserImpl) {
   return new XMLSerializer().serializeToString(doc);
 }
 
-const api = { pieces, TUNING, noteName, mtof, parseMusicXML, parseMIDI, unzipFirstXML, playOrder, expand, assignFrets, renderNotes, pluck, click, toEvents, spectro, features, onsets, dtw, analyze, exercises, xmlFromSeq, resample, SR, posizioni, accordo, addTab, accordatura, capoDa };
+
+/* Giuliani, 120 arpeggi (op. 1): dai dati compatti (2 battute da ripetere, divisions 24, altezze scritte) al MusicXML con la diteggiatura della mano destra */
+const GI_LIV = { I: 1, II: 1, III: 2, IVa: 2, IVb: 2, Va: 3, Vb: 3, VIa: 4, VIb: 4, VII: 5 };
+const GI_TEMPO = { 1: 72, 2: 63, 3: 56, 4: 50, 5: 44 };
+function giuliani(st, fonte) {
+  const midiDi = t => { const m = /^([A-G])(#|b)?(-?\d)$/.exec(t); if (!m) throw new Error('nota ' + t); return 12 * (+m[3] + 1) + { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[m[1]] + (m[2] === '#' ? 1 : m[2] === 'b' ? -1 : 0) - 12; }; // scritta -> suono reale (un'ottava sotto)
+  const posto = m => { let b = null; for (let s = 1; s <= 6; s++) { const f = m - TUNING[s - 1]; if (f >= 0 && f <= 12 && (!b || f < b.f)) b = { s, f }; } return b || { s: 1, f: Math.max(0, m - 64) }; }; // prima posizione: il tasto più basso
+  const evs = st.battute.flat(), dita = {}; for (const [i, d] of st.dita || []) (dita[i] = dita[i] || []).push(d);
+  const ORD = { p: 0, i: 1, m: 2, a: 3 };
+  const seq = evs.map(([nn, dur], i) => {
+    const ms = nn.split(/\s+/).filter(Boolean).map(midiDi).sort((a, b) => a - b), usate = new Set();
+    const fs = (dita[i] || []).slice().sort((a, b) => ORD[a] - ORD[b]);
+    const notes = ms.map((m, k) => { let p = posto(m); if (usate.has(p.s)) { for (let s = 6; s >= 1; s--) { const f = m - TUNING[s - 1]; if (!usate.has(s) && f >= 0 && f <= 12) { p = { s, f }; break; } } } usate.add(p.s); return { midi: m, s: p.s, f: p.f, fing: '', pluck: fs.length === ms.length ? fs[k] : (k === 0 && fs.includes('p') ? 'p' : '') }; });
+    return { notes, dur: dur / 24 };
+  });
+  const lv = GI_LIV[st.livello] || 3, tempo = GI_TEMPO[lv];
+  return { id: 'gi-' + String(st.n).padStart(3, '0'), n: st.n, titolo: `Giuliani, arpeggio n. ${st.n}`, autore: 'Mauro Giuliani, op. 1', livello: lv, grado: st.livello, tempo, scopo: `Do e Sol7, mano destra: ${[...new Set((st.dita || []).map(d => d[1]))].join('-') || 'p-i-m-a'}. Livello ${st.livello}. ${fonte || ''}`.trim(),
+    get xml() { return this._x || (this._x = xmlFromSeq(this.titolo, seq, { tempo, repeats: [[0, 1]], composer: 'Mauro Giuliani' })); } };
+}
+
+const api = { pieces, TUNING, noteName, mtof, parseMusicXML, parseMIDI, unzipFirstXML, playOrder, expand, assignFrets, renderNotes, pluck, click, toEvents, spectro, features, onsets, dtw, analyze, exercises, xmlFromSeq, resample, SR, posizioni, accordo, addTab, accordatura, capoDa, giuliani };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Corde = api;
 })(typeof window !== 'undefined' ? window : globalThis);
