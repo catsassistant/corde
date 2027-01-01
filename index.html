@@ -164,6 +164,20 @@ body.leggio:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
 .passi{margin:10px 0 0;padding-left:0;list-style:none;display:grid;gap:8px}.passi li{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.passi li .ck{width:26px;height:26px;border-radius:50%;border:2px solid var(--pri);display:grid;place-items:center;font-weight:700;flex:none}.passi li.fatto .ck{background:var(--pri);color:#fff}.passi li .tx{flex:1;min-width:160px}
 .posbox{display:flex;align-items:flex-end;gap:18px;margin:4px 0;color:var(--ink)}.posbox:empty{display:none}.posbox>div{display:flex;flex-direction:column;align-items:center;gap:2px}.posbox .pcur b{font-size:17px}.posbox .pnext{opacity:.75}
 .live{position:sticky;top:64px;z-index:5;box-shadow:0 4px 14px rgba(20,60,100,.15);margin:10px 0;padding:10px;border-radius:12px;background:var(--sky);color:var(--ink)}
+/* home: due modi per cominciare */
+.due{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}#ricVai{min-height:88px;font-size:20px;line-height:1.2;font-weight:700;border-radius:16px;background:var(--pri);border-color:var(--pri);color:#fff}.due #suonaMic{font-size:20px;line-height:1.2}
+#ricDice:empty,#ricForse:empty{display:none}#ricDice{font-size:18px;font-weight:600;color:var(--head)}.sente #ricVai{animation:pulsa 1.6s ease-in-out infinite}.sente .row,.sente #suonaLista,.sente>.mute{display:none}@media(prefers-reduced-motion:reduce){.sente #ricVai{animation:none}}
+.altro{display:flex;align-items:center;gap:8px}.altro .chip{flex:1;min-height:44px}#liveStop,#liveDove{display:none}
+/* mentre suoni lo schermo è dello spartito: una riga in alto e basta. I comandi tornano quando smetti (pausa) */
+body.suona .topbar,body.suona .studiohead,body.suona #azioni,body.suona #lezCard,body.suona #legend,body.suona #risultati,body.suona #v-studio>h2,body.suona #v-studio>.tools{display:none}
+body.suona{padding-bottom:40vh}body.suona:not(.pausa) #barra,body.suona .bscelte{display:none}
+body.suona main{padding:0 2px 30px}body.suona .scorebox{border:0;border-radius:0;padding:0 2px}body.suona #inizioLeggio{scroll-margin-top:0}
+html:has(body.suona){scroll-padding:62px 0 30px}
+body.suona #livePanel{top:0;margin:0;border-radius:0 0 12px 12px;grid-template-columns:auto minmax(0,1fr) auto;padding:5px 8px calc(5px);column-gap:8px;row-gap:4px}
+body.suona #liveStop{display:inline-flex;grid-column:1;grid-row:1;min-height:42px;width:46px;padding:0;background:var(--pri);border-color:var(--pri);color:#fff}
+body.suona #livePanel .testa{grid-column:2;grid-row:1;display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;cursor:pointer}body.suona #liveNext,body.suona #liveDove,body.suona #liveCount{line-height:1.2}body.suona #livePanel .testa{row-gap:1px;align-content:center;padding:0;margin:0}body.suona #liveNext{grid-column:1/-1;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}body.suona #liveDove{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px}body.suona #liveCount{grid-column:2;font-size:13px}
+body.suona #liveSkip{grid-column:3;grid-row:1;min-height:42px}body.suona #livePanel .meter{grid-row:2;height:3px}body.suona #livePos{grid-column:1/-1;grid-row:3}body.suona #livePanel:not(.aperto) #livePos{display:none}
+#ricNo{white-space:nowrap;position:fixed;z-index:8;left:50%;transform:translateX(-50%);bottom:calc(16px + env(safe-area-inset-bottom));max-width:92vw;box-shadow:0 6px 20px rgba(20,50,80,.25)}body:not(.suona) #ricNo,body.pausa #ricNo{display:none}
 .hide{display:none!important}
 @media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal}.stack td:empty{display:none}}
 </style>
@@ -180,7 +194,9 @@ body.leggio:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
   <section class="view" id="v-oggi">
     <div id="suonaBox">
       <h2>Cosa vuoi suonare?</h2>
-      <button class="btn" id="suonaMic" type="button">Dimmelo a voce</button>
+      <div class="due"><button class="btn" id="ricVai" type="button"><span id="ricTxt">Suona, lo riconosco</span></button><button class="btn" id="suonaMic" type="button">Dimmelo a voce</button></div>
+      <p id="ricDice" role="status" aria-live="polite"></p>
+      <div id="ricForse" class="lista"></div>
       <form id="suonaForm" class="row"><input type="text" id="suonaTesto" placeholder="oppure scrivilo: Per Elisa, Sor, scala di Sol…" aria-label="Cosa vuoi suonare" autocomplete="off"><button class="btn main">Suona</button></form>
       <div class="row small"><button class="btn" type="button" data-chiedi="riprendi l'ultimo">L'ultimo</button><button class="btn" type="button" data-chiedi="qualcosa di facile">Qualcosa di facile</button><button class="btn" type="button" data-chiedi="un esercizio">Un esercizio</button></div>
       <p class="small" id="suonaDice" role="status" aria-live="polite"></p>
@@ -316,7 +332,8 @@ body.leggio:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
     <div class="live hide" id="livePanel">
       <div class="meter"><i id="liveLvl"></i></div>
       <div class="posbox" id="livePos"></div>
-      <div class="testa"><b id="liveNext">–</b><span class="small mute" id="liveCount"></span></div>
+      <button class="btn" id="liveStop" type="button" aria-label="Ferma">■</button>
+      <div class="testa" id="liveTesta"><b id="liveNext">–</b><span class="small mute" id="liveDove"></span><span class="small mute" id="liveCount"></span></div>
       <button class="btn" id="liveSkip" type="button">Salta</button>
       <div class="small mute" id="liveDbg"></div>
       <div class="small" id="drillInfo" style="font-weight:600"></div>
@@ -383,8 +400,10 @@ body.leggio:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
 <div id="barra" class="hide" role="group" aria-label="Suona questo pezzo">
   <div id="barEsito" class="hide"><div id="barTesto" role="status"><b id="barVoto"></b> <span id="barPoi"></span></div><button class="btn" id="barDett" type="button">Dettagli</button></div>
   <div class="bcomandi"><button class="btn" id="barPrec" type="button" aria-label="Precedente">‹ Prec.</button><button class="btn main" id="liveBtn" type="button">Suona</button><button class="btn" id="barPross" type="button" aria-label="Prossimo">Pross. ›</button></div>
+  <div class="altro"><span class="small mute">Un altro brano:</span><button class="chip" id="altroSuona" type="button">Lo suono</button><button class="chip" id="altroVoce" type="button">Lo dico</button></div>
   <div class="bscelte"><select id="liveMode" aria-label="Come ti ascolto"><option value="aspetta">Aspetta me</option><option value="tempo">A tempo</option></select><button class="chip" id="catOn" type="button" aria-pressed="false">A catena</button><select id="catRegola" class="hide" aria-label="Quando passare al prossimo"><option value="pulito">Avanti se pulito</option><option value="avanti">Sempre avanti</option><option value="ripeti">Ripeti</option></select></div>
 </div>
+<button class="btn hide" id="ricNo" type="button"></button>
 <nav id="tabs" aria-label="Sezioni"><a href="#oggi">Suona</a><a href="#brani">Brani</a><a href="#esercizi">Esercizi</a></nav>
 <dialog id="dlg">
   <form id="dlgForm" method="dialog">
@@ -406,7 +425,7 @@ body.leggio:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
   </form>
 </dialog>
 
-<script src="core.js?v=20270101e"></script>
+<script src="core.js?v=20270101f"></script>
 <script src="https://cdn.jsdelivr.net/npm/opensheetmusicdisplay@2.3.1/build/opensheetmusicdisplay.min.js"></script>
 <div id="notaBox" class="card hide" role="region" aria-label="Nota vocale sulla prova">
   <h3 id="notaTit" aria-live="polite">Com'è andata?</h3>
@@ -414,7 +433,8 @@ body.leggio:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
   <div class="row"><button class="btn brass" id="notaVai">Racconta</button><button class="btn" id="notaNo">Non ora</button></div>
 </div>
 <script src="orecchio7.js?v=1"></script>
-<script src="app.js?v=20270101e"></script>
+<script src="riconosci.js?v=1"></script>
+<script src="app.js?v=20270101f"></script>
 <script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
 </body>
 </html>
