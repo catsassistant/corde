@@ -277,14 +277,12 @@ body:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
           <div class="row">
             <button class="btn brass" id="liveBtn">Suona dal vivo</button>
             <select id="liveMode" aria-label="Modo"><option value="aspetta">Aspetta me</option><option value="tempo">A tempo</option></select>
-            <select id="liveSens" aria-label="Sensibilità"><option value="bassa">Sensibilità bassa</option><option value="media" selected>Sensibilità media</option><option value="alta">Sensibilità alta</option></select>
           </div>
           <div class="row" style="margin-top:6px"><button class="btn" id="taraBtn">Taratura (corde a vuoto)</button><button class="btn" id="cambiBtn">Allena i cambi di posizione</button><button class="btn hide" id="diagBtn">Scarica la prova per Claude</button></div>
           <label class="row small hide" id="liveSenzaCapoL" style="margin-top:8px"><input type="checkbox" id="liveSenzaCapo"> Suono senza capotasto (lo spartito lo prevede al tasto <span id="liveSenzaCapoN"></span>)</label>
-          <label class="row small" style="margin-top:8px"><input type="checkbox" id="liveNuovo"> Ascolto nuovo (prova): la creatura allenata sulla tua chitarra. Solo con "Aspetta me"</label>
-          <label class="row small" style="margin-top:8px">Chi ascolta <select id="liveCreatura"><option value="6">Creatura 6</option><option value="7">Creatura 7 (orecchio nuovo, in prova)</option></select></label>
+          <label class="row small" style="margin-top:8px">Chi ascolta <select id="liveCreatura"><option value="8">Creatura 8 (nuova)</option><option value="7">Creatura 7</option></select></label>
           <p class="small mute hide" id="proveLive"></p>
-          <p class="small mute" id="taraInfo">Fai la taratura una volta: suoni le 6 corde a vuoto e le soglie si adattano alla tua chitarra e al tuo telefono.</p>
+          <p class="small mute" id="taraInfo">Fai la taratura una volta: suoni le 6 corde a vuoto e la creatura si adatta alla tua accordatura.</p>
           <p class="small mute" style="margin-top:6px">Le note si colorano mentre suoni. Per un controllo più preciso, registra e analizza dopo:</p>
         </div>
         <div class="rec" id="recLive">
@@ -313,7 +311,7 @@ body:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
           </div>
     <div class="live hide" id="livePanel">
             <div class="row" style="justify-content:space-between;align-items:baseline"><b id="liveNext" style="font-size:22px">–</b><span class="small mute" id="liveCount"></span></div>
-            <div class="meter" style="margin:6px 0;position:relative"><i id="liveLvl"></i><b id="liveSoglia" title="soglia" style="position:absolute;top:0;bottom:0;width:2px;background:var(--ink);left:0"></b></div>
+            <div class="meter" style="margin:6px 0;position:relative"><i id="liveLvl"></i></div>
             <div class="posbox" id="livePos"></div>
             <div class="small mute" id="liveDbg" style="min-height:1.3em"></div>
             <div class="small" id="drillInfo" style="font-weight:600"></div>
@@ -353,7 +351,7 @@ body:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
   </form>
 </dialog>
 
-<script src="core.js?v=20270101a"></script>
+<script src="core.js?v=20270101b"></script>
 <script src="https://cdn.jsdelivr.net/npm/opensheetmusicdisplay@2.3.1/build/opensheetmusicdisplay.min.js"></script>
 <div id="notaBox" class="card hide" role="region" aria-label="Nota vocale sulla prova">
   <h3 id="notaTit" aria-live="polite">Com'è andata?</h3>
@@ -361,7 +359,7 @@ body:has(#notaBox:not(.hide)) .toast{bottom:auto;top:20px}
   <div class="row"><button class="btn brass" id="notaVai">Racconta</button><button class="btn" id="notaNo">Non ora</button></div>
 </div>
 <script src="orecchio7.js?v=1"></script>
-<script src="app.js?v=20270101a"></script>
+<script src="app.js?v=20270101b"></script>
 <script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
 </body>
 </html>
