@@ -857,7 +857,7 @@ const Live = {
     this.ricordaAccordatura();
     this.on = false; clearInterval(this.timer); document.body.classList.remove('suona', 'pausa');
     if (!Catena.on) this.wakeOff();
-    try { if (this.rec && this.rec.state !== 'inactive') { const chunks = this.recChunks, info = { quando: new Date().toISOString(), brano: Studio.item && Studio.item.titolo, id: Studio.id, catena: Catena.on ? Catena.giro : 0, modo: this.mode, ascolto: CREATURA.nome, senzaCapo: this.giu || 0, calcoloMs: +(this.calc || 0).toFixed(2), rumore: Math.round(this.nfLev), riconosciuto: this.sg && this.sg.da ? this.sg.da : undefined, taratura: Tara.get(), intonazione: this.or7 && this.or7.o.cent, incerte: this.groups.filter(g => g.status === 'dubbio').length, pos: this.pos, note: this.groups.length, attacchi: this.log };
+    try { if (this.rec && this.rec.state !== 'inactive') { const chunks = this.recChunks, info = { quando: new Date().toISOString(), brano: Studio.item && Studio.item.titolo, id: Studio.id, catena: Catena.on ? Catena.giro : 0, modo: this.mode, ascolto: CREATURA.nome, senzaCapo: this.giu || 0, calcoloMs: +(this.calc || 0).toFixed(2), rumore: Math.round(this.nfLev), riconosciuto: this.sg && this.sg.da ? this.sg.da : undefined, taratura: Tara.get(), intonazione: this.or7 && this.or7.o.cent, incerte: this.groups.filter(g => g.status === 'dubbio').length, inciampi: CREATURA.geni.inciampi && this.sg && this.mode === 'aspetta' ? this.inciampi() : undefined, pos: this.pos, note: this.groups.length, attacchi: this.log };
       this.rec.onstop = () => { this.diag = { blob: new Blob(chunks, { type: this.rec.mimeType || 'audio/webm' }), info }; $('diagBtn').classList.remove('hide'); Prove.salva(this.diag); if (!silent && !Drill.on && !Catena.on && !this.senzaNota) Nota.offri(this.diag); }; this.rec.stop(); } } catch {}
     try { this.stream.getTracks().forEach(t => t.stop()); this.src.disconnect(); } catch {}
     Barra.ascolto(false); if (!Catena.on) $('livePanel').classList.add('hide');
@@ -1027,7 +1027,7 @@ const Live = {
       return { measure: m.measure, k: m.k, notes: r.length, ok, acc: r.length ? ok / r.length : 1, rhythmOff: r.filter(x => x.rhythm).length, bpm: null };
     });
     const total = rs.length, ok = rs.filter(x => x.status === 'ok').length, timed = rs.filter(x => x.dev != null);
-    const res = { notes: rs, measures: per, summary: { total, ok, acc: total ? ok / total : 0, rhythm: timed.length ? timed.filter(x => !x.rhythm).length / timed.length : null, bpm: this.mode === 'tempo' ? this.bpm : null, steadiness: null, seconds: 0, live: this.mode, incerte: this.groups.filter(g => g.status === 'dubbio').length } };
+    const res = { notes: rs, measures: per, summary: { total, ok, acc: total ? ok / total : 0, rhythm: timed.length ? timed.filter(x => !x.rhythm).length / timed.length : null, bpm: this.mode === 'tempo' ? this.bpm : null, steadiness: null, seconds: 0, live: this.mode, incerte: this.groups.filter(g => g.status === 'dubbio').length, inciampi: CREATURA.geni.inciampi && this.mode === 'aspetta' ? this.inciampi().map(x => ({ perche: x.perche, battuta: (this.groups[x.k].notes[0].measure || 0) + 1 })) : null } };
     // brano preso al volo: contano solo le battute suonate, e un pezzetto non fa "lo suono bene"
     if (this.sg && this.sg.da) { res.measures = per.filter(m => m.notes); res.pezzo = rs.length && Math.min(...rs.map(x => x.measure)) + 1; }
     st.result = res; st.recBlob = null;
@@ -1046,13 +1046,13 @@ const Live = {
    L'orecchio è lo stesso (orecchio7.js); qui ci sono i geni della testa, che segue lo spartito tenendo vive tutte le ipotesi su dove sei. */
 const TESTA = { falso: 6, peso: 6, meta: 0.5, misto: 0.6, pieno: 0.8, sbaglio: 6, ritmo: 2, pausa: 1, ripeti: 3, salta: 1.8, lontano: 14, margine: 0.5, margineSalto: 0, fila: 4, vicino: 4, tetto: 5, distanza: 2, sveglia: 0, entro: 0, riposa: 0 };
 const CREATURE = {
+  // 10: capisce prima a che velocità vai, e alla fine ti dice anche quanto hai inciampato (prove 79 e 80, 02/01/2027)
+  10: { nome: 'creatura 10 (vede gli inciampi)', geni: { ...TESTA, sveglia: 2, entro: 6, riposa: 12, ripensa: { basta: .15, altra: .7, stretto: .7, vicine: 0 }, accorda: 1, primi: 4, inciampi: 1 } },
   // 9: se non ha sentito bene ci ripensa e non ti dà torto; l'accordatura se la trova da sola (prove 76 e 77, 01/01/2027)
-  9: { nome: 'creatura 9 (ci ripensa)', geni: { ...TESTA, sveglia: 2, entro: 6, riposa: 12, ripensa: { basta: .15, altra: .7, stretto: .7, vicine: 0 }, accorda: 1 } },
-  // a riposo (all'inizio, o dopo 12 s senza note giuste) una nota sola non basta: ne servono 2 di seguito entro 6 s (01/01/2027)
-  8: { nome: 'creatura 8 (sta suonando?)', geni: { ...TESTA, sveglia: 2, entro: 6, riposa: 12 } }
+  9: { nome: 'creatura 9 (ci ripensa)', geni: { ...TESTA, sveglia: 2, entro: 6, riposa: 12, ripensa: { basta: .15, altra: .7, stretto: .7, vicine: 0 }, accorda: 1 } }
 };
-const CREATURA = { nome: CREATURE[9].nome, geni: { ...CREATURE[9].geni } };
-function scegliCreatura(n) { const c = CREATURE[n] || CREATURE[9]; CREATURA.nome = c.nome; for (const k in CREATURA.geni) delete CREATURA.geni[k]; Object.assign(CREATURA.geni, c.geni); }
+const CREATURA = { nome: CREATURE[10].nome, geni: { ...CREATURE[10].geni } };
+function scegliCreatura(n) { const c = CREATURE[n] || CREATURE[10]; CREATURA.nome = c.nome; for (const k in CREATURA.geni) delete CREATURA.geni[k]; Object.assign(CREATURA.geni, c.geni); }
 {
   const PAR = CREATURA.geni;
   Live.dimentica = function (g) { this.results = this.results.filter(x => !g.notes.some(n => n.k === x.k && n.midi === x.midi && n.startQ === x.startQ)); };
@@ -1076,7 +1076,19 @@ function scegliCreatura(n) { const c = CREATURE[n] || CREATURE[9]; CREATURA.nome
     // brano riconosciuto mentre suoni: intanto che si apriva sei andato avanti, quindi sei lì o poco dopo
     if (arrivo && arrivo.posto < n) { const p = arrivo.posto + 1; this.sg.da = p; this.sg.A[0] = -8; for (let i = Math.max(1, p - 1); i <= Math.min(n, p + 30); i++) this.sg.A[i] = -Math.abs(i - p) * .08; this.pos = p - 1; this.cursorTo(this.pos); }
   };
+  /* pulito al primo colpo? Conta ripartenze, suoni in più ed esitazioni, anche se alla fine le note sono tutte giuste. Torna [{k, perche}] */
+  Live.inciampi = function () {
+    const S = this.sg, G = this.groups, o = S.quando || {}, ks = Object.keys(o).map(Number).sort((a, b) => a - b), r = [], pas = [];
+    for (let a = 1; a < ks.length; a++) { const i = ks[a - 1], j = ks[a], dq = G[j].q - G[i].q, dt = o[j] - o[i]; if (dq > 0 && dt > 0) pas.push({ k: j, p: dt / dq, dt }); }
+    for (const x of pas) { const v = pas.filter(y => Math.abs(y.k - x.k) <= 12).map(y => y.p).sort((a, b) => a - b), m = v[v.length >> 1]; if (x.p > 2.5 * m && x.dt > .35) r.push({ k: x.k, perche: 'esitazione' }); }
+    for (const x of S.torna || []) r.push({ k: x.k, perche: 'ripartenza' });
+    const fine = Math.max(0, ...ks.map(k => o[k])); for (const x of S.strane || []) if (x.t < fine) r.push({ k: x.k, perche: 'in più' });
+    const u = []; for (const x of r.sort((a, b) => a.k - b.k)) if (!u.some(y => Math.abs(y.k - x.k) <= 2)) u.push(x); return u; // lo stesso inciampo si conta una volta
+  };
   Live.segPasso = function (t, e, l) {
+    // finché non conosco la tua velocità la ricavo dai primi colpi: distanza tipica tra i suoni, diviso la distanza tipica tra le note scritte
+    { const S = this.sg, G = this.groups; (S.colpi = S.colpi || []).push(t); if (S.colpi.length > PAR.primi) S.colpi.shift();
+      if (PAR.primi && S.dt.length < 2 && S.colpi.length >= 3) { const d = []; for (let i = 1; i < S.colpi.length; i++) { const x = S.colpi[i] - S.colpi[i - 1]; if (x > .07 && x < 3) d.push(x); } if (d.length >= 2) { const z = []; for (let k = this.pos + 1; k < Math.min(G.length, this.pos + 9); k++) z.push(G[k].q - G[k - 1].q); if (z.length) S.spq = Math.max(.1, Math.min(4, med(d) / Math.max(.05, med(z)))); } } }
     const S = this.sg, G = this.groups, n = G.length, A = S.A, N = new Float64Array(n + 1), T = new Float64Array(n + 1), B = new Int16Array(n + 1).fill(-1), buona = new Uint8Array(n + 1);
     // B = da dove vengo (-1: resto dov'ero, il suono non era una nota dello spartito)
     for (let i = 0; i <= n; i++) { N[i] = A[i] - PAR.falso; T[i] = S.T[i]; }
@@ -1090,6 +1102,8 @@ function scegliCreatura(n) { const c = CREATURE[n] || CREATURE[9]; CREATURA.nome
     let sec = LOG0; for (let i = 0; i <= n; i++) if (i !== b && N[i] > sec) sec = N[i];
     const mx = N[b]; for (let i = 0; i <= n; i++) N[i] = Math.max(LOG0, N[i] - mx); S.A = N; S.T = T; S.storia.push({ B, buona, t }); if (S.storia.length > 12) S.storia.shift();
     l.stato = b - 1; l.margine = +(mx - sec).toFixed(1);
+    // un suono chiaro che non c'entra con lo spartito: forse una nota in più
+    if ((B[b] < 0 || !buona[b]) && this.acceptedAt) { const p = Math.max(0, ...Object.values(e.q)); if (p >= .7) (S.strane = S.strane || []).push({ t, k: this.pos }); }
     if (B[b] < 0 || !buona[b]) { if (this.groups[this.pos] && !buona[b]) this.flash(this.groups[this.pos]); return; }
     if (S.da && !S.partito) { if (mx - sec < PAR.margine) return; let f = 0, i2 = b; for (let h = S.storia.length - 1; h >= 0 && i2 > 0; h--) { const w = S.storia[h], j = w.B[i2]; if (j < 0) continue; if (w.buona[i2] && j !== i2) f++; if (i2 - j < 0 || i2 - j > 3) break; i2 = j; } if (f < 2) return; S.partito = true; S.viva = t; this.pos = b - 1; }
     const salto = b - 1 - this.pos; if (mx - sec < (salto === 0 ? PAR.margine : PAR.margineSalto)) return;
@@ -1103,6 +1117,7 @@ function scegliCreatura(n) { const c = CREATURE[n] || CREATURE[9]; CREATURA.nome
     // ripercorro la strada migliore: le note combaciate diventano giuste, quelle scavalcate mancano
     const cam = new Set(), tempi = {}; let i = b, ult = null; for (let h = S.storia.length - 1; h >= 0 && i > 0; h--) { const w = S.storia[h], j = w.B[i]; if (j < 0) continue; if (w.buona[i]) { cam.add(i); tempi[i - 1] = w.t; if (ult && ult.i > i && ult.i - i <= 2) { const dq = G[ult.i - 1].q - G[i - 1].q, dt = ult.t - w.t; if (h >= S.storia.length - 3 && dq > 0 && dt > 0) { S.dt.push(dt / dq); if (S.dt.length > 7) S.dt.shift(); } } ult = { i, t: w.t }; } if (j >= i) { if (j > i) break; continue; } i = j; }
     if (S.dt.length >= 2) S.spq = Math.max(0.1, Math.min(4, med(S.dt)));
+    for (const k in tempi) { const o = (S.quando = S.quando || {}); if (o[k] == null) o[k] = tempi[k]; } if (salto < -1) { (S.torna = S.torna || []).push({ t, k: b - 1, da: this.pos }); for (let k = b; k < n; k++) delete S.quando[k]; }
     if (salto < -1) for (let k = b - 1; k < n; k++) { this.dimentica(G[k]); G[k].done = false; G[k].status = null; Studio.paint(this.els[this.keyOf(G[k])], null); } // sei tornato indietro: ricomincio da li'
     for (let k = Math.max(0, b - 25); k < b; k++) { const g = G[k]; if (cam.has(k + 1)) { if (!g.done || g.status === 'manca' || g.status === 'dubbio' || g.status === 'sbagliata') { this.dimentica(g); this.mark(g, 'ok'); } } else if (!g.done && k >= this.pos) this.mark(g, PAR.ripensa ? this.ripensa(k, tempi) : 'manca'); }
     this.acceptedAt = t; if (b - 1 < this.pos) this.cursoreDaCapo(); this.pos = b - 1; this.next();
@@ -1202,8 +1217,8 @@ $('taraImp').onclick = () => { Studio.dopo = 'tara'; location.hash = '#brano-es-
 $('liveBtn').onclick = () => Barra.premi();
 try { $('liveSenzaCapo').checked = localStorage.getItem('corde-senzacapo') === '1'; } catch {}
 $('liveSenzaCapo').onchange = () => { try { localStorage.setItem('corde-senzacapo', $('liveSenzaCapo').checked ? '1' : '0'); } catch {} };
-try { if (!localStorage.getItem('corde-nove')) { localStorage.setItem('corde-nove', '1'); localStorage.setItem('corde-ascolta', '9'); } } catch {} // la prima volta si parte dalla nuova; poi vale la tua scelta
-try { $('liveCreatura').value = CREATURE[localStorage.getItem('corde-ascolta')] ? localStorage.getItem('corde-ascolta') : '9'; } catch {}
+try { if (!localStorage.getItem('corde-dieci')) { localStorage.setItem('corde-dieci', '1'); localStorage.setItem('corde-ascolta', '10'); } } catch {} // la prima volta si parte dalla nuova; poi vale la tua scelta
+try { $('liveCreatura').value = CREATURE[localStorage.getItem('corde-ascolta')] ? localStorage.getItem('corde-ascolta') : '10'; } catch {}
 $('liveCreatura').onchange = () => { try { localStorage.setItem('corde-ascolta', $('liveCreatura').value); } catch {} };
 try { ['corde-nuovo', 'corde-creatura', 'corde-sens'].forEach(k => localStorage.removeItem(k)); } catch {} // scelte dell'ascolto vecchio
 $('liveSkip').onclick = () => Live.skip();
@@ -1529,8 +1544,10 @@ const Barra = {
   pulisci() { $('barEsito').classList.add('hide'); this.misura(); },
   ascolto(on) { $('liveBtn').textContent = on || Catena.on ? 'Ferma' : 'Ancora'; if (on && !Catena.on) this.pulisci(); },
   dice(voto, poi, si) { $('barVoto').textContent = voto; $('barVoto').classList.toggle('si', !!si); $('barPoi').textContent = poi || ''; $('barEsito').classList.remove('hide'); this.misura(); },
-  pulita(res) { const s = res.summary; return !res.pezzo && s.acc >= .9 && (s.rhythm == null || s.rhythm >= .8); },
-  esito(res) { const s = res.summary, si = this.pulita(res); if (res.pezzo) { this.dice(`${s.ok} note giuste su ${s.total}`, 'Dalla battuta ' + res.pezzo); return; } this.dice(Math.floor(s.acc * 100 + 1e-6) + '% giuste' + (si ? ' · pulito' : ''), s.rhythm == null ? (s.incerte ? `${s.incerte} non sentite bene` : '') : `A tempo ${pct(s.rhythm)}`, si); },
+  pulita(res) { const s = res.summary; return !res.pezzo && s.acc >= .9 && (s.rhythm == null || s.rhythm >= .8) && (!s.inciampi || s.inciampi.length <= Math.min(3, Math.ceil((s.total + s.incerte) / 12))); },
+  esito(res) { const s = res.summary, si = this.pulita(res); if (res.pezzo) { this.dice(`${s.ok} note giuste su ${s.total}`, 'Dalla battuta ' + res.pezzo); return; }
+    if (s.inciampi) { const n = s.inciampi.length, b = [...new Set(s.inciampi.map(x => x.battuta))].sort((a, c) => a - c), p = []; if (n) p.push(n + (n === 1 ? ' inciampo' : ' inciampi') + (b.length <= 5 ? (b.length === 1 ? ': battuta ' : ': battute ') + b.join(', ') : '')); if (s.incerte) p.push(s.incerte + (s.incerte === 1 ? ' non sentita bene' : ' non sentite bene')); this.dice(`${s.ok} su ${s.total + s.incerte} giuste` + (si ? ' · pulito' : ''), p.join(' · '), si); return; }
+    this.dice(Math.floor(s.acc * 100 + 1e-6) + '% giuste' + (si ? ' · pulito' : ''), s.rhythm == null ? (s.incerte ? `${s.incerte} non sentite bene` : '') : `A tempo ${pct(s.rhythm)}`, si); },
   premi() {
     if (Live.on) { const c = Catena.on; Catena.ferma(); Drill.stopAll(); Live.stop(); if (c) $('livePanel').classList.add('hide'); return; }
     if (Catena.on || Drill.on) { Catena.ferma(); Drill.stopAll(); return; }
